@@ -9,3 +9,4 @@ fastmcp>=3.0.0
 #
 # Audio generation (reflect/good-morning lanes — optional):
 # edge-tts>=6.0.0
+pyyaml>=6.0

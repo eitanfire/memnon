@@ -888,6 +888,7 @@ def build_note_content(
 
     values = {
         "title": title,
+        "title_yaml": yaml_quote(title),
         "created_at": created_at.isoformat(),
         "processed_at": processed_at,
         "status": "inbox",
@@ -1318,7 +1319,7 @@ def write_coaching_note(
 
     processed_at = iso_now()
     content = f"""---
-title: {title}
+title: {yaml_quote(title)}
 type: coaching-note
 status: inbox
 workflow: professional
@@ -1527,6 +1528,7 @@ def write_wisdom_note(
 
     values = {
         "title": title,
+        "title_yaml": yaml_quote(title),
         "source_note": str(source_note_path),
         "created_at": file_mtime.isoformat(),
         "processed_at": processed_at,
@@ -1772,6 +1774,8 @@ def load_recent_wisdom_notes(config: Dict[str, Any], lookback_days: int = 7) -> 
 
             title_match = re.search(r"^title:\s*(.+)$", text, re.MULTILINE)
             title = title_match.group(1).strip() if title_match else md_file.stem
+            if title.startswith('"') and title.endswith('"'):
+                title = json.loads(title)
 
             traditions_match = re.search(r"^traditions:\s*(.+)$", text, re.MULTILINE)
             traditions = traditions_match.group(1).strip() if traditions_match else ""

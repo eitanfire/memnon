@@ -23,10 +23,11 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+import yaml
 from fastmcp import FastMCP
 
 # ── Config ──────────────────────────────────────────────────────────────────
@@ -56,21 +57,36 @@ def _parse_frontmatter(text: str) -> tuple[Dict[str, Any], str]:
     end = text.find("\n---", 3)
     if end == -1:
         return {}, text
-    yaml_block = text[3:end].strip()
     body = text[end + 4:].lstrip("\n")
+    try:
+        fm = yaml.safe_load(text[3:end])
+    except yaml.YAMLError:
+        # Some generated notes have unquoted titles containing ": " — salvage key/value lines
+        fm = _parse_frontmatter_lines(text[3:end])
+    if not isinstance(fm, dict):
+        return {}, body
+    # YAML parses ISO timestamps into datetimes; keep them as strings for JSON output
+    for key, val in fm.items():
+        if isinstance(val, (date, datetime)):
+            fm[key] = val.isoformat()
+    return fm, body
+
+
+def _parse_frontmatter_lines(yaml_block: str) -> Dict[str, Any]:
+    """Fallback for invalid YAML: read top-level `key: value` lines only."""
     fm: Dict[str, Any] = {}
     for line in yaml_block.splitlines():
-        if ":" not in line:
+        if ":" not in line or line[:1].isspace():
             continue
         key, _, val = line.partition(":")
-        key = key.strip()
-        val = val.strip().strip('"')
-        if val.startswith("[") and val.endswith("]"):
-            items = [i.strip().strip('"') for i in val[1:-1].split(",") if i.strip()]
-            fm[key] = items
-        else:
-            fm[key] = val
-    return fm, body
+        fm[key.strip()] = val.strip().strip('"')
+    return fm
+
+
+def _extract_summary(body: str) -> str:
+    """Return the text under the body's ## Summary heading, if any."""
+    match = re.search(r"^## Summary\s*\n(.*?)(?=^#|\Z)", body, flags=re.MULTILINE | re.DOTALL)
+    return match.group(1).strip() if match else ""
 
 
 def _load_notes() -> List[Dict[str, Any]]:
@@ -84,10 +100,10 @@ def _load_notes() -> List[Dict[str, Any]]:
         notes.append({
             "filename": p.name,
             "filepath": str(p),
-            "title": fm.get("title", p.stem),
-            "created": fm.get("created", ""),
-            "tags": fm.get("suggested_tags", []),
-            "summary": fm.get("summary", ""),
+            "title": str(fm.get("title") or p.stem),
+            "created": str(fm.get("created") or ""),
+            "tags": [str(t) for t in fm.get("suggested_tags") or [] if isinstance(fm.get("suggested_tags"), list)],
+            "summary": str(fm.get("summary") or _extract_summary(body)),
             "workflow": fm.get("workflow", ""),
             "status": fm.get("status", ""),
             "body": body,

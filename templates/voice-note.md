@@ -1,5 +1,5 @@
 ---
-title: {{title}}
+title: {{title_yaml}}
 type: voice-note
 status: {{status}}
 workflow: {{workflow}}
