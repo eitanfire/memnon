@@ -66,41 +66,36 @@ def _weather_code_to_day_type(code: int) -> str:
     return "mixed"
 
 
+PRECIP_DAY_TYPES = {"stormy", "rainy", "snowy", "icy"}
+# What each surfaced day type is called in plain speech.
+PRECIP_NOUNS = {"stormy": "Storms", "rainy": "Rain", "snowy": "Snow", "icy": "Freezing rain"}
+WEATHER_PRECIP_LIKELY_PROBABILITY = 80
+
+
 def _precip_likelihood_phrase(noun: str, precip_probability: int) -> str:
-    """Forecast wording for a precipitation chance; never present tense."""
-    if precip_probability >= 80:
-        return f"{noun.capitalize()} looks likely later today ({precip_probability}% chance)"
-    return f"There's a good chance of {noun} later today ({precip_probability}%)"
+    """Plain, hedged forecast wording; never present tense, never a day label.
+    The daily forecast has no hour, so it never names a part of the day."""
+    verb = "are" if noun.endswith("s") else "is"
+    if precip_probability >= WEATHER_PRECIP_LIKELY_PROBABILITY:
+        return f"{noun} {verb} likely today."
+    return f"{noun} {verb} possible today."
 
 
-def _build_orientation_cue(day_type: str, high: float, low: float, precip_probability: int, wind_speed: float) -> str:
-    if day_type == "stormy":
-        return f"{_precip_likelihood_phrase('a storm', precip_probability)}, which could make transitions and end-of-day energy heavier."
-    if day_type == "rainy":
-        return f"{_precip_likelihood_phrase('rain', precip_probability)}, so it may help to plan for wetter transitions."
-    if day_type == "snowy":
-        return f"{_precip_likelihood_phrase('snow', precip_probability)}, which could slow movement and make transitions heavier."
-    if day_type == "icy":
-        return f"{_precip_likelihood_phrase('freezing rain', precip_probability)}, so surfaces may turn icy."
-    if high >= 88:
-        return "Heat may drain energy faster than usual, especially later in the day."
-    if low <= 35:
-        return "A colder day may make the morning start feel slower and more effortful."
-    if wind_speed >= 25:
-        return "Strong wind may make movement and transitions feel choppier than usual."
-    if precip_probability <= 10 and high >= 60 and low >= 45 and wind_speed < 20:
-        return "The weather looks steady enough to support a more open, straightforward day."
-    return "The weather looks mixed, so it is worth keeping your pacing a little flexible."
+def _build_orientation_cue(day_type: str, precip_probability: int) -> str:
+    """Only rain, snow, storms and ice at or above the surfacing probability
+    are spoken. Everything else (temperature, wind, "mixed" days) says nothing:
+    a day-level label is not something the forecast can stand behind."""
+    if day_type in PRECIP_DAY_TYPES:
+        return _precip_likelihood_phrase(PRECIP_NOUNS[day_type], precip_probability)
+    return ""
 
 
-def _weather_should_surface(day_type: str, high: float, low: float, precip_probability: int, wind_speed: float) -> tuple[bool, str]:
-    if day_type in {"stormy", "rainy", "snowy", "icy"}:
+def _weather_should_surface(day_type: str) -> tuple[bool, str]:
+    # day_type is only a precipitation type at or above the surfacing
+    # probability (see _forecast_day_type).
+    if day_type in PRECIP_DAY_TYPES:
         return True, ""
-    if high >= 88 or low <= 35:
-        return True, ""
-    if wind_speed >= 25:
-        return True, ""
-    return False, "mild_conditions"
+    return False, "below_precip_threshold"
 
 
 def with_commute_nudge(context: dict | None, commute_day: bool) -> dict | None:
@@ -131,7 +126,7 @@ def _forecast_day_type(weather_code: int, precip_probability: int) -> str:
     below the surfacing probability is downgraded to "mixed" so the brief
     never speaks of snow or rain the forecast only half expects."""
     day_type = _weather_code_to_day_type(weather_code)
-    if day_type in {"stormy", "rainy", "snowy", "icy"} and precip_probability < WEATHER_PRECIP_SURFACE_PROBABILITY:
+    if day_type in PRECIP_DAY_TYPES and precip_probability < WEATHER_PRECIP_SURFACE_PROBABILITY:
         return "mixed"
     return day_type
 
@@ -316,8 +311,8 @@ def load_weather_context(
     wind_speed = float((daily.get("wind_speed_10m_max") or [0])[0])
     weather_code = int((daily.get("weathercode") or [3])[0])
     day_type = _forecast_day_type(weather_code, precip_probability)
-    orientation_cue = _build_orientation_cue(day_type, high, low, precip_probability, wind_speed)
-    should_surface, omission_reason = _weather_should_surface(day_type, high, low, precip_probability, wind_speed)
+    orientation_cue = _build_orientation_cue(day_type, precip_probability)
+    should_surface, omission_reason = _weather_should_surface(day_type)
 
     context = {
         "day_type": day_type,
@@ -330,7 +325,7 @@ def load_weather_context(
         "should_surface": should_surface,
         "omission_reason": "" if should_surface else omission_reason,
         "micro_cue_label": WEATHER_MICRO_CUE_LABEL,
-        "micro_cue_text": f"{WEATHER_MICRO_CUE_LABEL}: {orientation_cue}",
+        "micro_cue_text": f"{WEATHER_MICRO_CUE_LABEL}: {orientation_cue}" if orientation_cue else "",
     }
     diagnostics = {
         "available": True,

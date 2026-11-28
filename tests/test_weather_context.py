@@ -145,8 +145,8 @@ class WeatherContextTests(unittest.TestCase):
             })
         self.assertEqual(diagnostics["available"], True)
         self.assertEqual(context["should_surface"], False)
-        self.assertEqual(context["omission_reason"], "mild_conditions")
-        self.assertTrue(context["micro_cue_text"].startswith("Outside context:"))
+        self.assertEqual(context["omission_reason"], "below_precip_threshold")
+        self.assertEqual(context["micro_cue_text"], "")
 
     def test_load_weather_context_marks_storm_day_as_speakable(self):
         forecast_payload = '{"daily":{"temperature_2m_max":[78.0],"temperature_2m_min":[52.0],"precipitation_probability_max":[70],"precipitation_sum":[0.3],"weathercode":[95],"wind_speed_10m_max":[18.0]}}'
@@ -162,10 +162,9 @@ class WeatherContextTests(unittest.TestCase):
         self.assertEqual(diagnostics["available"], True)
         self.assertEqual(context["should_surface"], True)
         self.assertEqual(context["micro_cue_label"], "Outside context")
-        self.assertIn("storm", context["micro_cue_text"].lower())
-        self.assertIn("70%", context["micro_cue_text"])
+        self.assertEqual(context["micro_cue_text"], "Outside context: Storms are possible today.")
 
-    def test_load_weather_context_marks_windy_day_as_speakable(self):
+    def test_load_weather_context_keeps_windy_day_silent(self):
         forecast_payload = '{"daily":{"temperature_2m_max":[72.0],"temperature_2m_min":[47.0],"precipitation_probability_max":[10],"precipitation_sum":[0.0],"weathercode":[1],"wind_speed_10m_max":[29.0]}}'
         with patch.object(self.weather.urllib.request, "urlopen", return_value=_FakeResponse(forecast_payload)):
             context, updates, diagnostics = self.weather.load_weather_context({
@@ -177,8 +176,9 @@ class WeatherContextTests(unittest.TestCase):
                 "weather_timezone": "America/Denver",
             })
         self.assertEqual(diagnostics["available"], True)
-        self.assertEqual(context["should_surface"], True)
-        self.assertIn("wind", context["micro_cue_text"].lower())
+        # Below the precipitation threshold nothing about the weather is said.
+        self.assertEqual(context["should_surface"], False)
+        self.assertEqual(context["micro_cue_text"], "")
 
     def test_load_weather_context_reports_forecast_failure(self):
         with patch.object(self.weather.urllib.request, "urlopen", side_effect=RuntimeError("timeout")):
@@ -222,10 +222,13 @@ class WeatherContextTests(unittest.TestCase):
         self.assertFalse(context["should_surface"])
         self.assertNotIn("snow", context["micro_cue_text"].lower())
 
-    def test_snowy_code_at_30_percent_on_a_cold_day_speaks_cold_not_snow(self):
-        (context, _, _), _ = self._forecast(self.CACHED, code=73, probability=30, high=34.0, low=20.0)
-        self.assertTrue(context["should_surface"])
-        self.assertNotIn("snow", context["micro_cue_text"].lower())
+    def test_snowy_code_at_30_percent_on_a_cold_day_says_nothing(self):
+        # The 11-28 case: snow code at 34% on a cold day. No "mixed weather
+        # day", no "colder day ahead": below the threshold, silence.
+        (context, _, _), _ = self._forecast(self.CACHED, code=73, probability=34, high=34.0, low=20.0)
+        self.assertFalse(context["should_surface"])
+        self.assertEqual(context["omission_reason"], "below_precip_threshold")
+        self.assertEqual(context["orientation_cue"], "")
 
     def test_snowy_code_at_70_percent_is_surfaced_as_forecast(self):
         (context, _, _), _ = self._forecast(self.CACHED, code=73, probability=70)
@@ -233,8 +236,8 @@ class WeatherContextTests(unittest.TestCase):
         self.assertTrue(context["should_surface"])
         self.assertEqual(context["precipitation_probability"], 70)
         cue = context["micro_cue_text"].lower()
-        self.assertIn("good chance of snow later today", cue)
-        self.assertIn("70%", cue)
+        self.assertEqual(cue, "outside context: snow is possible today.")
+        self.assertNotIn("mixed", cue)
         self.assertNotIn("falling", cue)
         self.assertNotIn("is snowing", cue)
 

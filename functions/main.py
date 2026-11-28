@@ -2753,6 +2753,18 @@ def _build_daily_feed_prompt(
         )
     else:
         expected_listening = "unknown"
+    if listening_minute is not None:
+        greeting_rule = (
+            "- Any greeting or time-of-day word (\"good morning\", \"this afternoon\", \"tonight\") is for when the "
+            "listener will hear the brief: use the expected listening time above, never the release time."
+        )
+    else:
+        # Until a listening window is learned, a time of day is a guess.
+        greeting_rule = (
+            f"- Open with a time-neutral greeting: begin the opening with \"Hi {_greeting_name(spoken_name)},\". The listening time "
+            "is unknown, so never guess when the listener is hearing this: no \"good morning\", \"this morning\", "
+            "\"tonight\" or similar. Times of calendar events (\"4 PM\", \"Saturday afternoon\") are fine."
+        )
     timing_block = (
         "--- WHEN THIS IS HEARD ---\n"
         f"Release time: {release_time}\n"
@@ -2767,16 +2779,28 @@ def _build_daily_feed_prompt(
     if weather_is_speakable:
         weather_block = (
             "--- WEATHER CONTEXT ---\n"
-            # "mixed" is a fallback bucket, not a condition; spoken, it
-            # becomes "a mixed weather day".
             + (
-                f"Day type: {_safe_string(weather_context.get('day_type'))}\n"
-                if weather_context.get("day_type") != "mixed" else ""
+                f"Chance of precipitation (daily maximum): {weather_context['precipitation_probability']}%\n"
+                if weather_context.get("precipitation_probability") is not None else ""
             )
-            + f"Temperature: {_safe_string(weather_context.get('temperature_summary'))}\n"
-            f"Precipitation: {_safe_string(weather_context.get('precipitation_summary'))}\n"
-            f"Orientation cue: {_safe_string(weather_context.get('orientation_cue'))}\n"
+            + f"Orientation cue: {_safe_string(weather_context.get('orientation_cue'))}\n"
             "This is a forecast made at release time, not an observation.\n\n"
+        )
+    if weather_block:
+        weather_rules = (
+            "- Do not create a weather segment.\n"
+            "- Weather is at most one short \"Outside context\" micro-cue near the opening.\n"
+            "- Weather is a forecast made at release time. Say only what the orientation cue says, in the same plain, "
+            "hedged words, never as present fact: never say it is raining, snowing or sunny now, and never describe "
+            "what is falling outside or the sky. Never add rain, snow, storms, cold, heat or wind the cue does not name.\n"
+            "- Never give the day a weather label (\"a mixed weather day\", \"a snowy day\", \"a colder day ahead\").\n"
+            "- Do not weave weather into practical_briefing, reflective_grounding, or meditative_close."
+        )
+    else:
+        # No examples of weather words here: the model echoes them.
+        weather_rules = (
+            "- No weather was given. Say nothing at all about weather, temperature, the season's conditions or the "
+            "sky, and never give the day a weather label."
         )
     guides_block = ""
     if guide_passages:
@@ -2950,13 +2974,10 @@ Rules:
 - Keep each segment within its soft duration budget.
 - Do not produce generic encouragement.
 - The opening must contain a real present-day anchor.
-- Open with a short greeting for the part of day in parentheses above ("Good morning"), from the expected listening time, or the release time when it is unknown. Any other time-of-day word ("this afternoon", "tonight") follows the same time. Never use a time of day that contradicts both.
+{greeting_rule}
 - The reflective grounding must contain a real continuity anchor drawn from reflection history when any exists.
 - Set calendar_today to an empty string unless today's calendar is provided above.
-- Do not create a weather segment.
-- If weather is relevant, treat it only as a short "Outside context" micro-cue near the opening.
-- Weather is a forecast made at release time. Speak it as likelihood ("likely later today", "a good chance of"), never as present fact: never say it is snowing, raining or sunny now, and never describe what is falling outside. Name only the conditions in the orientation cue; never add rain, snow or storms it does not name. Never label the day's weather as a type (no "mixed weather day").
-- Do not weave weather into practical_briefing, reflective_grounding, or meditative_close.
+{weather_rules}
 - Keep meditative_close concise; it is the seed of a future optional meditative-only feed.
 - If there is too little specific material, be sparse rather than repetitive.
 - Never repeat a sentence or phrase from one segment in another.
@@ -2966,6 +2987,34 @@ Rules:
 - voices_used must list exactly the passages the script draws on, by the source_id shown in brackets. Offered is not used: leave out any passage the script does not draw on.
 - lead_note is the ref of the reflection practical_briefing leads with. Never lead with a reflection marked background only.
 {prior_rules}{context_pack_rules}{quiet_rules}{tasks_rules}{calendar_rules}"""
+
+
+def _greeting_name(name: str) -> str:
+    """spoken_name can be a pronunciation hint stored with quotes or a full
+    stop ('"Ay-tahn".'); a greeting needs the bare name."""
+    return _safe_string(name).strip().strip("\"'“”‘’.,;:!? ").strip()
+
+
+_TIMED_GREETING_RE = re.compile(r"^\s*good\s+(morning|afternoon|evening|day)\b(\s*,\s*[^.!?,]{1,40})?\s*[,.!]?\s*", re.I)
+_NEUTRAL_GREETING_RE = re.compile(r"^\s*(hi|hello|hey)\b", re.I)
+_LOWERCASE_AFTER_GREETING = {"today", "it's", "it", "as", "this", "the", "here", "there", "we", "a"}
+
+
+def _ensure_neutral_greeting(opening: str, spoken_name: str) -> tuple[str, bool]:
+    """With no learned listening time, the opening starts "Hi <name>," and
+    never with a timed greeting. Returns the opening and whether it changed."""
+    text = _safe_string(opening)
+    if not text or _NEUTRAL_GREETING_RE.match(text):
+        return text, False
+    rest = _TIMED_GREETING_RE.sub("", text, count=1).lstrip()
+    if not rest:
+        return text, False
+    name = _greeting_name(spoken_name)
+    greeting = f"Hi {name}," if name else "Hi,"
+    first_word = rest.split(" ", 1)[0].lower()
+    if first_word in _LOWERCASE_AFTER_GREETING:
+        return f"{greeting} {rest[0].lower()}{rest[1:]}", True
+    return f"{greeting[:-1]}. {rest}", True
 
 
 def _build_opening_weather_rewrite_prompt(
@@ -2996,7 +3045,8 @@ Rules:
 - Prefer the label "Outside context".
 - Keep the weather line short and spoken naturally.
 - Do not turn this into a forecast readout.
-- The cue is a forecast made before the listener wakes. Speak it as likelihood ("likely later today", "a good chance of"), never as present fact; never describe the sky or what is falling outside.
+- The cue is a forecast made before the listener wakes. Speak it in plain, hedged words like the cue itself ("snow is possible today"), never as present fact; never describe the sky or what is falling outside.
+- Never give the day a weather label ("a mixed weather day", "a snowy day", "a colder day ahead").
 - Name only the conditions in the micro-cue text. Never add rain, snow or storms it does not name.
 - Do not change any greeting or time-of-day word already in the opening.
 - Do not mention calendar, tasks, classrooms, or students unless they were already present.
@@ -3382,6 +3432,11 @@ def _build_daily_feed_episode(uid: str, user_data: dict, now_utc: datetime | Non
     # commute day: bad weather may earn a traffic check in the cue.
     commute_day = _is_commute_day(user_data, local_now, calendar_events)
     weather_context = with_commute_nudge(weather_context, commute_day)
+    spoken_name = (
+        _safe_string(user_data.get("spoken_name"))
+        or _safe_string(user_data.get("preferred_name"))
+        or _safe_string(user_data.get("name"))
+    ).strip()
 
     def _save_episode_from_result(result: dict, selected_type: str, weather_applied: bool = False) -> dict:
         time_anchor = _safe_string(result.get("time_anchor"))
@@ -3398,6 +3453,9 @@ def _build_daily_feed_episode(uid: str, user_data: dict, now_utc: datetime | Non
         if not calendar_events:
             # Nothing was offered, so anything here is invented.
             segments.pop("calendar_today", None)
+        greeting_enforced = False
+        if not listening_estimate.get("known") and segments.get("opening"):
+            segments["opening"], greeting_enforced = _ensure_neutral_greeting(segments["opening"], spoken_name)
         tasks_used, task_drop_suggested = _overview_tasks_used(result, overview_tasks)
         script_text, segments_used = _assemble_daily_feed_script(segments)
         if not script_text:
@@ -3476,7 +3534,8 @@ def _build_daily_feed_episode(uid: str, user_data: dict, now_utc: datetime | Non
                 "days_observed": listening_estimate.get("days_observed", 0),
                 "fetches_considered": listening_estimate.get("fetches_considered", 0),
                 "prefetch_ignored": listening_estimate.get("prefetch_ignored", 0),
-                "greeting_basis": "listening" if listening_estimate.get("known") else "release",
+                "greeting_basis": "listening" if listening_estimate.get("known") else "neutral",
+                "greeting_enforced": greeting_enforced,
             },
             "voices_excluded_recent": len(recent_voice_ids),
             "context_pack": {

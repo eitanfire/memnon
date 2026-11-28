@@ -614,7 +614,7 @@ class DailyFeedSliceTests(unittest.TestCase):
 
         self.assertEqual(
             result["script_segments"]["opening"],
-            "Today is Tuesday, June 24th. Outside context: A stormy afternoon may make transitions and end-of-day energy heavier than usual.",
+            "Hi Jordan, today is Tuesday, June 24th. Outside context: A stormy afternoon may make transitions and end-of-day energy heavier than usual.",
         )
         self.assertEqual(result["script_segments"]["reflective_grounding"], "This still matters today.")
         self.assertEqual(result["script_segments"]["meditative_close"], "One next step is enough.")

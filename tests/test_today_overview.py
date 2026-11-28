@@ -229,7 +229,7 @@ class TodayOverviewTests(unittest.TestCase):
         episode, prompts = self._generate(CONNECTED_USER, service)
 
         self.assertEqual(episode["segments_used"][:3], ["opening", "today_overview", "practical_briefing"])
-        self.assertTrue(episode["_professional_text"].startswith("Today is Monday, November 9th.\n\nTwo things"))
+        self.assertTrue(episode["_professional_text"].startswith("Hi Eitan, today is Monday, November 9th.\n\nTwo things"))
         self.assertIn("tasks", episode["context_sources_used"])
         prompt = prompts[0]
         self.assertIn("[T1] Renew car registration (overdue since November 5th, 4 days late)", prompt)

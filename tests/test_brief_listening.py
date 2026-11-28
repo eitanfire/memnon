@@ -103,38 +103,44 @@ class BriefListeningPromptTests(unittest.TestCase):
             {"preferred_name": "Eitan"}, [], "standard", local_now, **kwargs
         )
 
-    def test_greeting_context_falls_back_to_release_time(self):
+    def test_no_listening_data_asks_for_a_time_neutral_greeting(self):
         prompt = self._prompt()
         # 4:11 AM is morning: "night" made the model drop the greeting.
         self.assertIn("Release time: Saturday at 4:11 AM (morning)", prompt)
         self.assertIn("Expected listening time: unknown", prompt)
-        self.assertIn('Open with a short greeting for the part of day in parentheses above ("Good morning")', prompt)
-        self.assertIn("or the release time when it is unknown", prompt)
+        self.assertIn('begin the opening with "Hi Eitan,"', prompt)
+        self.assertIn("never guess when the listener is hearing this", prompt)
+        self.assertNotIn("use the expected listening time above", prompt)
 
     def test_greeting_context_uses_learned_listening_time(self):
         prompt = self._prompt(listening_estimate={"known": True, "minute_of_day": 7 * 60 + 30, "days_observed": 5})
         self.assertIn("Expected listening time: around 7:30 AM (morning), learned from 5 days of playback", prompt)
+        self.assertIn("use the expected listening time above, never the release time", prompt)
+        self.assertNotIn('"Hi Eitan,"', prompt)
 
-    def test_weather_is_framed_as_forecast(self):
+    def test_weather_is_framed_as_forecast_without_day_labels(self):
         prompt = self._prompt(weather_context={
-            "day_type": "snowy", "temperature_summary": "High 30F, low 18F",
-            "precipitation_summary": "70% precipitation risk, 2.0 mm expected",
-            "orientation_cue": "There's a good chance of snow later today (70%).", "should_surface": True,
+            "day_type": "snowy", "temperature_summary": "High 30F, low 18F", "precipitation_probability": 70,
+            "orientation_cue": "Snow is possible today.", "should_surface": True,
         })
-        self.assertIn("70% precipitation risk", prompt)
+        self.assertIn("Chance of precipitation (daily maximum): 70%", prompt)
+        self.assertIn("Orientation cue: Snow is possible today.", prompt)
         self.assertIn("This is a forecast made at release time, not an observation.", prompt)
         self.assertIn("never as present fact", prompt)
+        self.assertIn('Never give the day a weather label ("a mixed weather day"', prompt)
+        self.assertIn("Say only what the orientation cue says", prompt)
+        # The day-level label and temperature never reach the model.
+        self.assertNotIn("Day type:", prompt)
+        self.assertNotIn("High 30F", prompt)
 
-    def test_mixed_day_type_is_not_given_to_the_model(self):
+    def test_weather_below_threshold_leaves_no_weather_block(self):
         prompt = self._prompt(weather_context={
-            "day_type": "mixed", "temperature_summary": "High 38F, low 22F",
-            "precipitation_summary": "34% precipitation risk, 0.4 mm expected",
-            "orientation_cue": "A colder day may make the morning start feel slower and more effortful.",
-            "should_surface": True,
+            "day_type": "mixed", "orientation_cue": "", "should_surface": False, "precipitation_probability": 34,
         })
-        self.assertNotIn("Day type: mixed", prompt)
-        self.assertIn("A colder day may make the morning start", prompt)
-        self.assertIn('no "mixed weather day"', prompt)
+        self.assertNotIn("--- WEATHER CONTEXT ---", prompt)
+        self.assertIn("No weather was given. Say nothing at all about weather", prompt)
+        # No sample weather wording for the model to echo.
+        self.assertNotRegex(prompt.lower(), r"snow|rain\b|storm")
 
     def test_calendar_events_carry_weekday_time_of_day_and_nature_rule(self):
         event = {"title": "St Vrain Cidery", "start": "2026-11-28T16:00:00-07:00",
@@ -196,12 +202,28 @@ class BriefListeningEpisodeTests(unittest.TestCase):
         self.assertEqual(episode["generation_meta"]["calendar_restated_in_briefing"], ["C1"])
         self.assertEqual(episode["generation_meta"]["calendar_named_in_briefing"], ["C1"])
 
-    def test_no_listening_data_greets_for_release_time(self):
+    def test_no_listening_data_opens_with_a_time_neutral_greeting(self):
+        # The model wrote "Good morning." anyway; with no listening data the
+        # opening is made time-neutral.
         episode, prompts = self._generate()
         self.assertIn("Expected listening time: unknown", prompts[0])
+        self.assertEqual(episode["script_segments"]["opening"], "Hi Eitan, today is Saturday, November 28th.")
         listening = episode["generation_meta"]["listening"]
-        self.assertEqual(listening["greeting_basis"], "release")
+        self.assertEqual(listening["greeting_basis"], "neutral")
+        self.assertTrue(listening["greeting_enforced"])
         self.assertFalse(listening["known"])
+
+    def test_neutral_greeting_helper(self):
+        ensure = self.main._ensure_neutral_greeting
+        self.assertEqual(ensure("Good afternoon, Eitan. Today is Saturday.", "Eitan"), ("Hi Eitan, today is Saturday.", True))
+        self.assertEqual(ensure("Hi Eitan, today is Saturday.", "Eitan"), ("Hi Eitan, today is Saturday.", False))
+        self.assertEqual(ensure("Saturday brings a slower pace.", "Eitan"), ("Hi Eitan. Saturday brings a slower pace.", True))
+        # A pronunciation hint with quotes and a full stop is reduced to the name.
+        self.assertEqual(ensure("Today is Saturday.", "“Ay-tahn”."), ("Hi Ay-tahn, today is Saturday.", True))
+        prompt = self.main._build_daily_feed_prompt(
+            {"preferred_name": "Eitan", "spoken_name": "“Ay-tahn”."}, [], "standard", RELEASE_UTC.astimezone(DENVER)
+        )
+        self.assertIn('begin the opening with "Hi Ay-tahn,"', prompt)
 
     def test_learned_listening_time_reaches_prompt_and_meta(self):
         listens = [listen(day, 7, 30, minutes_after_publish=199) for day in (24, 25, 26, 27)]
@@ -210,6 +232,9 @@ class BriefListeningEpisodeTests(unittest.TestCase):
         listening = episode["generation_meta"]["listening"]
         self.assertEqual(listening["greeting_basis"], "listening")
         self.assertEqual(listening["minute_of_day"], 450)
+        # A learned window allows a timed greeting; the opening is left as written.
+        self.assertEqual(episode["script_segments"]["opening"], "Good morning. Today is Saturday, November 28th.")
+        self.assertFalse(listening["greeting_enforced"])
 
     def test_restated_detection_ignores_events_spoken_once(self):
         segments = {"calendar_today": "At 4 PM, St Vrain Cidery.", "practical_briefing": "Protect the morning."}
