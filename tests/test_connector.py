@@ -79,6 +79,39 @@ class ConnectorTests(unittest.TestCase):
         body = self.rpc("tools/call", {"name": "delete_everything", "arguments": {}}).get_json()
         self.assertEqual(body["error"]["code"], -32602)
 
+    # ── Bounds on public input ───────────────────────────────────────────────
+
+    def test_district_over_100_characters_is_rejected(self):
+        self.assertEqual(self.find_eap("x" * 100)["status"], "not_found")
+        body = self.rpc("tools/call", {"name": "find_eap", "arguments": {"district": "St. Vrain " * 5000}}).get_json()
+        self.assertEqual(body["error"]["code"], -32602)
+        self.assertIn("max 100 characters", body["error"]["message"])
+        tools = self.rpc("tools/list").get_json()["result"]["tools"]
+        self.assertEqual(tools[0]["inputSchema"]["properties"]["district"]["maxLength"], 100)
+
+    def test_find_eap_truncates_a_long_query_when_called_directly(self):
+        import eap_directory
+        result = eap_directory.find_eap("St. Vrain Valley" + " " * 50_000 + "zzz")
+        self.assertEqual(result["district_name"], "St. Vrain Valley School District RE-1J")
+
+    def test_batch_over_10_messages_is_rejected(self):
+        ping = lambda i: {"jsonrpc": "2.0", "id": i, "method": "ping"}
+        ok = self.client.post("/mcp", json=[ping(i) for i in range(10)])
+        self.assertEqual(ok.status_code, 200)
+        self.assertEqual(len(ok.get_json()), 10)
+        response = self.client.post("/mcp", json=[ping(i) for i in range(11)])
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.get_json()["error"]["code"], -32600)
+
+    def test_body_over_64_kb_is_rejected(self):
+        message = {"jsonrpc": "2.0", "id": 1, "method": "ping", "params": {"pad": "x" * (64 * 1024)}}
+        response = self.client.post("/mcp", data=json.dumps(message), headers={"Content-Type": "application/json"})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.get_json()["error"]["code"], -32600)
+        self.assertIn("64 KB", response.get_json()["error"]["message"])
+        status, payload = self.main.connector.handle_http("POST", json.dumps(message).encode())
+        self.assertEqual((status, payload["error"]["code"]), (400, -32600))
+
     # ── find_eap ─────────────────────────────────────────────────────────────
 
     def test_find_eap_works_with_no_token(self):

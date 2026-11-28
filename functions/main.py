@@ -4919,7 +4919,10 @@ def get_hf_status():
 def mcp_endpoint():
     """Remote MCP server (Streamable HTTP, stateless). Phase 1: public,
     read-only tools only, so no token is read."""
-    status, payload = connector.handle_http(request.method, request.get_data())
+    if request.method == "POST" and (request.content_length or 0) > connector.MAX_BODY_BYTES:
+        status, payload = connector.too_large()  # without reading the body
+    else:
+        status, payload = connector.handle_http(request.method, request.get_data())
     if payload is None:
         response = flask_app.response_class(status=status)
     else:

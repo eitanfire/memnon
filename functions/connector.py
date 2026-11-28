@@ -26,6 +26,10 @@ INSTRUCTIONS = (
 
 PARSE_ERROR, INVALID_REQUEST, METHOD_NOT_FOUND, INVALID_PARAMS = -32700, -32600, -32601, -32602
 
+# The endpoint is public, so bound what one request can cost.
+MAX_BODY_BYTES = 64 * 1024
+MAX_BATCH = 10
+
 _TOOLS: dict[str, dict] = {}
 
 
@@ -60,6 +64,7 @@ def tool(title: str, input_schema: dict) -> Callable:
             "district": {
                 "type": "string",
                 "description": "District name, short name or city, e.g. 'St. Vrain', 'SVVSD' or 'Longmont'.",
+                "maxLength": eap_directory.MAX_QUERY_CHARS,
             },
         },
         "required": ["district"],
@@ -95,6 +100,11 @@ def _call_tool(request_id: Any, params: dict, log: Callable[[str], None]) -> dic
     missing = [k for k in schema.get("required", []) if not isinstance(arguments.get(k), str)]
     if missing or set(arguments) - set(schema["properties"]):
         return _error(request_id, INVALID_PARAMS, f"{name} takes: {', '.join(schema['properties'])}")
+    too_long = [k for k, v in arguments.items()
+                if isinstance(v, str) and len(v) > schema["properties"][k].get("maxLength", len(v))]
+    if too_long:
+        limits = ", ".join(f"{k} (max {schema['properties'][k]['maxLength']} characters)" for k in too_long)
+        return _error(request_id, INVALID_PARAMS, f"Too long: {limits}")
     log(name)
     try:
         output = entry["fn"](**arguments)
@@ -136,11 +146,17 @@ def handle_message(message: Any, log: Callable[[str], None]) -> dict | None:
     return _error(request_id, METHOD_NOT_FOUND, f"Method not found: {method}")
 
 
+def too_large() -> tuple[int, dict]:
+    return 400, _error(None, INVALID_REQUEST, f"Request body over {MAX_BODY_BYTES // 1024} KB")
+
+
 def handle_http(method: str, body: bytes, uid: str = "anonymous") -> tuple[int, Any]:
     """(status, JSON body or None) for one HTTP request to /api/mcp."""
     if method != "POST":
         # No server-initiated stream and no sessions to delete.
         return 405, None
+    if len(body or b"") > MAX_BODY_BYTES:
+        return too_large()
 
     def log(tool_name: str) -> None:
         print(f"[mcp] tool={tool_name} uid={uid}")
@@ -152,6 +168,8 @@ def handle_http(method: str, body: bytes, uid: str = "anonymous") -> tuple[int, 
     if isinstance(payload, list):
         if not payload:
             return 400, _error(None, INVALID_REQUEST, "Empty batch")
+        if len(payload) > MAX_BATCH:
+            return 400, _error(None, INVALID_REQUEST, f"Batch over {MAX_BATCH} messages")
         responses = [r for r in (handle_message(m, log) for m in payload) if r is not None]
         return (200, responses) if responses else (202, None)
     response = handle_message(payload, log)

@@ -23,6 +23,9 @@ CRISIS_LINE = "In crisis? Call or text 988 (Suicide & Crisis Lifeline, 24/7)."
 # Reference entries are not districts: no page of their own, a note on the index.
 REFERENCE_SLUGS = {"colorado-state-c-seap"}
 
+# A district name is short; a long query only costs SequenceMatcher time.
+MAX_QUERY_CHARS = 100
+
 ASK_HR = "We could not confirm this district's EAP from a public source; ask HR."
 LOGIN_IN_GUIDE = "Login details are in your district's benefits guide"
 SECRET = re.compile(r"\b(user\s*name|password)\b", re.IGNORECASE)
@@ -200,6 +203,7 @@ def c_seap_note(entries: list[dict]) -> str:
 
 def find_eap(district: str, entries: list[dict] | None = None) -> dict:
     entries = entries if entries is not None else load()
+    district = district[:MAX_QUERY_CHARS]
     matches = match(district, entries)
     if not matches:
         result = {
