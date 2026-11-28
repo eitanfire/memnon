@@ -2,7 +2,7 @@
 
 > Memnon turns a teacher's voice memos into structured notes and a short private audio brief each morning.
 
-Memnon is a web app for teachers at https://memnon.app. You record a memo in the browser, from the iPhone share sheet, or upload a file. Memnon transcribes it, shapes it with the teaching context and the reflective voices you choose (Pirkei Avot, the Rambam, Buber, Parker Palmer, bell hooks, the Stoics and others), and saves a structured note to your own Google Drive. Each morning it builds a private audio brief from your recent notes, today's calendar and tasks, and one teaching from your chosen voices.
+Memnon is a web app for teachers at https://memnon.app. You record a memo in the browser, from the iPhone share sheet, or upload a file. Memnon transcribes it, shapes it with the teaching context and the reflective voices you choose (Pirkei Avot, the Rambam, Buber, Parker Palmer, bell hooks, the Stoics and others), and saves a structured note to your private Memnon account. Each morning it builds a private audio brief from your recent notes, today's calendar and tasks, and one teaching from your chosen voices.
 
 Memnon also has a local, open-source pipeline (whisper.cpp transcription into an Obsidian vault) with an MCP server for Claude: https://github.com/eitanfire/memnon
 

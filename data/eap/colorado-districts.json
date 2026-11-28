@@ -157,7 +157,8 @@
     "sessions": "up to five free face-to-face visits per person, per issue, per year",
     "session_basis_conflict": null,
     "phone": "866-252-4468",
-    "web_access": "resourcesforliving.com (also MyLifeValues.com), Username: Westminster, Password: eap",
+    "web_access": "resourcesforliving.com (also MyLifeValues.com)",
+    "login_in_guide": true,
     "who_is_covered": "Employees and their household",
     "other_services": [
       "24/7 online and telephonic counseling",
@@ -303,7 +304,8 @@
     "sessions": "up to 5 counseling sessions per issue each year",
     "session_basis_conflict": null,
     "phone": "1-866-252-4468, TTY: 711",
-    "web_access": "Resourcesforliving.com, Username: SD27J, Password: eap",
+    "web_access": "Resourcesforliving.com",
+    "login_in_guide": true,
     "who_is_covered": "Employees and all members of the household, including dependent children up to 26 whether or not they live at home",
     "other_services": [
       "24/7 in-the-moment emotional well-being support",
@@ -430,7 +432,8 @@
     "sessions": "up to eight professional, confidential virtual or face-to-face visits per year, per issue",
     "session_basis_conflict": null,
     "phone": "888-881-5462 (1-888-881-LINC)",
-    "web_access": "mysupportlinc.com, Group Code: dcsd (username: personal or DCSD email)",
+    "web_access": "mysupportlinc.com, Group Code: dcsd",
+    "login_in_guide": true,
     "who_is_covered": "Employees and household members (automatic access)",
     "other_services": [
       "budget trackers and wellness self-assessments",
@@ -537,7 +540,8 @@
     "sessions": "up to five sessions with a counselor per person, per issue, per year",
     "session_basis_conflict": null,
     "phone": "888-628-4824",
-    "web_access": "GuidanceResources.com, Username: LFGSupport, Password: LFGSupport1; GuidanceNow app",
+    "web_access": "GuidanceResources.com, GuidanceNow app",
+    "login_in_guide": true,
     "who_is_covered": "Employees and their dependents",
     "other_services": [
       "24/7 support",

@@ -10,8 +10,9 @@ has_eap is not null, and public/sitemap.xml. Standard library only.
 
 Rules the pages keep:
 - Low-confidence entries say "ask HR" and never guess.
-- Company and group codes are shown; usernames and passwords never are,
-  even when a district's guide prints them.
+- Company and group codes are shown; usernames and passwords are never
+  stored or shown, even when a district's guide prints them. An entry with
+  login_in_guide: true points at the guide instead.
 - Session-basis conflicts are stated plainly. Other conflicts stay in the
   data: `phone` already holds the number on the district's own EAP page.
 """
@@ -57,6 +58,8 @@ def load(path: Path = DATA) -> list[dict]:
             raise DataError(f"{name}: official_source_urls is required")
         if not entry.get("slug") or not entry.get("last_verified"):
             raise DataError(f"{name}: slug and last_verified are required")
+        if _SECRET.search(entry.get("web_access") or ""):
+            raise DataError(f"{name}: web_access holds a username or password; set login_in_guide instead")
     return entries
 
 
@@ -74,12 +77,8 @@ def guide_url(entry: dict) -> str:
 
 
 def login(entry: dict) -> tuple[str, bool]:
-    """web_access without usernames or passwords. Returns (text, redacted)."""
-    text = entry.get("web_access") or ""
-    without_asides = re.sub(r"\s*\([^)]*\)", lambda m: "" if _SECRET.search(m.group()) else m.group(), text)
-    parts = [p.strip() for p in re.split(r",\s*", without_asides) if p.strip()]
-    kept = [p for p in parts if not _SECRET.search(p)]
-    return ", ".join(kept), bool(_SECRET.search(text))
+    """(web_access, whether the login details are in the district's guide)."""
+    return entry.get("web_access") or "", bool(entry.get("login_in_guide"))
 
 
 def nice_date(iso: str) -> str:
@@ -103,7 +102,7 @@ def facts(entry: dict) -> dict:
     name = entry["district_name"]
     if not confirmed(entry):
         return {"answer": ASK_HR, "sessions": "", "contact": ""}
-    login_text, redacted = login(entry)
+    login_text, in_guide = login(entry)
     sessions = _sentence(f"Sessions: {entry['sessions']}") if entry.get("sessions") else \
         "Sessions: the district does not publish a limit; ask when you call."
     phone = _sentence(f"Phone: {entry['phone']}") if entry.get("phone") else \
@@ -111,7 +110,7 @@ def facts(entry: dict) -> dict:
     log_in = ""
     if login_text:
         log_in = _sentence(f"Log in: {login_text}")
-    if redacted:
+    if in_guide:
         log_in += f" {LOGIN_IN_GUIDE}."
     answer = " ".join(filter(None, [
         f"Yes. {name} has an employee assistance program.",
@@ -190,7 +189,7 @@ def _sources_block(entry: dict) -> str:
         for u in entry["official_source_urls"]
     )
     return f"""    <section class="card">
-      <p>Last verified <time datetime="{e(entry['last_verified'])}">{nice_date(entry['last_verified'])}</time>. Official sources:</p>
+      <p>Last verified {nice_date(entry['last_verified'])}. Official sources:</p>
       <ul>
 {links}
       </ul>
@@ -212,8 +211,13 @@ def render_district(entry: dict) -> str:
     e = html.escape
     name = entry["district_name"]
     f = facts(entry)
+    answer = e(f["answer"])
+    if login(entry)[1]:
+        # The guide line appears once, in the answer, as a link to the guide.
+        link = f'<a href="{e(guide_url(entry))}" rel="noopener">{e(LOGIN_IN_GUIDE)}</a>'
+        answer = answer.replace(e(LOGIN_IN_GUIDE), link, 1)
     parts = [f"    <h1>Does {e(name)} have an employee assistance program?</h1>",
-             f'    <p class="answer">{e(f["answer"])}</p>']
+             f'    <p class="answer">{answer}</p>']
     if confirmed(entry):
         if entry.get("who_is_covered"):
             parts.append(f"    <p>{e(_sentence('Who is covered: ' + entry['who_is_covered']))}</p>")
@@ -222,8 +226,6 @@ def render_district(entry: dict) -> str:
                 "    <p><strong>How sessions are counted is unclear.</strong> "
                 f"{e(_sentence(entry['session_basis_conflict']))} Ask which applies when you call.</p>"
             )
-        if login(entry)[1]:
-            parts.append(f'    <p><a href="{e(guide_url(entry))}" rel="noopener">{LOGIN_IN_GUIDE}</a>.</p>')
         if entry.get("confidence") == "medium":
             parts.append("    <p>Some of this comes from a past-year or benefits-trust guide, so confirm it with HR.</p>")
         if entry.get("extra_benefits"):
@@ -264,7 +266,7 @@ def render_index(entries: list[dict]) -> str:
     <ul class="eap-list">
 {chr(10).join(items)}
     </ul>{reference_html}
-    <p class="muted">Every entry comes from the district's own pages or benefits guide. Last verified <time datetime="{latest}">{nice_date(latest)}</time>.</p>
+    <p class="muted">Every entry comes from the district's own pages or benefits guide. Last verified {nice_date(latest)}.</p>
 {GUIDE_SECTION}
     <p class="quiet">{CONNECT_LINE}</p>"""
     return _page("Colorado school district EAPs: employee assistance programs",

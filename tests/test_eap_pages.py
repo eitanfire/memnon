@@ -51,9 +51,10 @@ class EapPagesTests(unittest.TestCase):
                 continue
             page = self.page(entry["slug"])
             self.assertIn(f'href="{entry["official_source_urls"][0]}"', page, entry["slug"])
-            self.assertIn(f'Last verified <time datetime="{entry["last_verified"]}">', page, entry["slug"])
+            verified = build_eap_pages.nice_date(entry["last_verified"])
+            self.assertIn(f"Last verified {verified}. Official sources:", page, entry["slug"])
         index = (self.public / "eap" / "index.html").read_text()
-        self.assertIn("Last verified <time", index)
+        self.assertIn("Last verified November 27, 2026.</p>", index)
 
     def test_low_confidence_district_renders_ask_hr_and_no_guess(self):
         for slug in ("denver", "littleton"):
@@ -78,14 +79,45 @@ class EapPagesTests(unittest.TestCase):
                 build_eap_pages.build(path, Path(tmp))
 
     def test_passwords_never_render_and_login_points_at_the_guide(self):
-        for slug in ("westminster", "27j-brighton", "adams-14"):
+        for slug in ("westminster", "27j-brighton", "adams-14", "douglas-county"):
             page = self.page(slug)
             self.assertNotRegex(page, r"(?i)password|username")
             self.assertNotIn("LFGSupport", page)
-            self.assertIn("Login details are in your district", page)
-        # Codes the districts publish for staff still show.
+            body = page.split("<main", 1)[1]
+            self.assertEqual(body.count("Login details are in your district"), 1, slug)
+            self.assertIn('rel="noopener">Login details are in your district&#x27;s benefits guide</a>.', body)
+        # Codes and app names the districts publish for staff still show.
         self.assertIn("Company Web ID: SVVSD", self.page("st-vrain-valley"))
         self.assertIn("Group Code: dcsd", self.page("douglas-county"))
+        self.assertIn("Log in: GuidanceResources.com, GuidanceNow app.", self.page("adams-14"))
+
+    def test_no_data_file_holds_a_username_or_password(self):
+        secret = re.compile(r"(?i)\b(user\s*name|password)\b\s*[:=]|LFGSupport")
+        files = list((ROOT / "data").rglob("*.json")) + list((ROOT / "functions").glob("eap/*.json"))
+        self.assertTrue(files)
+
+        def walk(value, where, path):
+            if isinstance(value, dict):
+                for key, item in value.items():
+                    self.assertNotRegex(key, r"(?i)^(user\s*name|password)$", f"{path.name}: {where}")
+                    walk(item, f"{where}.{key}", path)
+            elif isinstance(value, list):
+                for item in value:
+                    walk(item, where, path)
+            elif isinstance(value, str):
+                self.assertNotRegex(value, secret, f"{path.name}: {where}")
+
+        for path in files:
+            walk(json.loads(path.read_text()), "$", path)
+
+    def test_load_rejects_credentials_in_web_access(self):
+        broken = [dict(e) for e in self.entries]
+        broken[0]["web_access"] = "example.com, Username: x, Password: y"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "districts.json"
+            path.write_text(json.dumps(broken))
+            with self.assertRaises(build_eap_pages.DataError):
+                build_eap_pages.load(path)
 
     def test_district_page_order(self):
         page = self.page("st-vrain-valley").split("<main", 1)[1]
