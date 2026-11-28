@@ -553,6 +553,14 @@
         <input type="text" id="preferred-pronouns" placeholder="e.g. he/him" />
       </div>
 
+      <div class="field-block">
+        <label for="home-address">Home address</label>
+        <p class="muted field-help">
+          Optional. Used only to look up your local weather forecast for the daily brief. It is never sent to the AI.
+        </p>
+        <input type="text" id="home-address" autocomplete="street-address" placeholder="Optional, e.g. 12 Main St, Longmont, CO" />
+      </div>
+
       <!-- School search -->
       <div class="field-block">
         <label>Where do you teach?</label>
@@ -1861,6 +1869,7 @@
       if (data.preferred_name) document.getElementById('preferred-name').value = data.preferred_name;
       if (data.spoken_name) document.getElementById('spoken-name').value = data.spoken_name;
       if (data.preferred_pronouns) document.getElementById('preferred-pronouns').value = data.preferred_pronouns;
+      if (data.home_address) document.getElementById('home-address').value = data.home_address;
       if (data.subjects) document.getElementById('subjects').value = data.subjects;
 
       if (Array.isArray(data.grade_levels) && data.grade_levels.length) {
@@ -2250,6 +2259,7 @@
         preferred_name: document.getElementById("preferred-name").value.trim(),
         spoken_name: document.getElementById("spoken-name").value.trim(),
         preferred_pronouns: document.getElementById("preferred-pronouns").value.trim(),
+        home_address: document.getElementById("home-address").value.trim(),
         narration_voice: selectedNarrationVoice,
         tradition: selectedVoices.length > 0
           ? (sourcesData?.guides?.[selectedVoices[0]]?.tradition || "secular")
