@@ -165,8 +165,8 @@ class BriefListeningEpisodeTests(unittest.TestCase):
     def setUpClass(cls):
         cls.main = load_main_module()
 
-    def _generate(self, listens=None):
-        user_ref = FakeUserRef(dict(CONNECTED_USER))
+    def _generate(self, listens=None, user=None, tts_calls=None):
+        user_ref = FakeUserRef(dict(user or CONNECTED_USER))
         prompts = []
 
         def fake_summarize(prompt, *_args, **_kwargs):
@@ -187,7 +187,8 @@ class BriefListeningEpisodeTests(unittest.TestCase):
             patch.object(self.main, "daily_feed_passages", return_value=[]),
             patch.object(self.main, "_load_overview_tasks", return_value=([], "not_connected")),
             patch.object(self.main, "_upload_daily_feed_audio", return_value="daily-feed/user123/2026-11-28.mp3"),
-            patch.object(self.main, "synthesize_daily_brief_bytes", return_value=(b"audio", {})),
+            patch.object(self.main, "synthesize_daily_brief_bytes",
+                         side_effect=lambda **kw: (tts_calls.append(kw) if tts_calls is not None else None) or (b"audio", {})),
             patch.object(self.main, "_summarize", side_effect=fake_summarize),
             patch.object(self.main, "load_weather_context", return_value=(None, {}, {"available": False})),
             patch.object(self.main, "_calendar_service_for_user", return_value=service),
@@ -213,17 +214,28 @@ class BriefListeningEpisodeTests(unittest.TestCase):
         self.assertTrue(listening["greeting_enforced"])
         self.assertFalse(listening["known"])
 
+    def test_episode_script_says_eitan_and_tts_input_says_ay_tahn(self):
+        tts_calls = []
+        episode, _ = self._generate(user={**CONNECTED_USER, "spoken_name": "“Ay-tahn”."}, tts_calls=tts_calls)
+        self.assertTrue(episode["script_text"].startswith("Hi Eitan, today is Saturday"))
+        self.assertNotIn("Ay-tahn", episode["script_text"])
+        self.assertTrue(tts_calls[0]["professional_text"].startswith("Hi Ay-tahn, today is Saturday"))
+
     def test_neutral_greeting_helper(self):
         ensure = self.main._ensure_neutral_greeting
         self.assertEqual(ensure("Good afternoon, Eitan. Today is Saturday.", "Eitan"), ("Hi Eitan, today is Saturday.", True))
         self.assertEqual(ensure("Hi Eitan, today is Saturday.", "Eitan"), ("Hi Eitan, today is Saturday.", False))
         self.assertEqual(ensure("Saturday brings a slower pace.", "Eitan"), ("Hi Eitan. Saturday brings a slower pace.", True))
-        # A pronunciation hint with quotes and a full stop is reduced to the name.
-        self.assertEqual(ensure("Today is Saturday.", "“Ay-tahn”."), ("Hi Ay-tahn, today is Saturday.", True))
-        prompt = self.main._build_daily_feed_prompt(
-            {"preferred_name": "Eitan", "spoken_name": "“Ay-tahn”."}, [], "standard", RELEASE_UTC.astimezone(DENVER)
-        )
-        self.assertIn('begin the opening with "Hi Ay-tahn,"', prompt)
+
+    def test_script_is_written_with_the_name_and_audio_uses_the_pronunciation(self):
+        user = {"preferred_name": "Eitan", "spoken_name": "“Ay-tahn”."}
+        prompt = self.main._build_daily_feed_prompt(user, [], "standard", RELEASE_UTC.astimezone(DENVER))
+        self.assertIn('begin the opening with "Hi Eitan,"', prompt)
+        self.assertNotIn("Ay-tahn", prompt)
+        tts = self.main._daily_feed_tts_text
+        self.assertEqual(tts("Hi Eitan, today is Saturday. Eitan's week.", user), "Hi Ay-tahn, today is Saturday. Ay-tahn's week.")
+        self.assertEqual(tts("Hi Eitanah.", user), "Hi Eitanah.")
+        self.assertEqual(tts("Hi Eitan.", {"preferred_name": "Eitan"}), "Hi Eitan.")
 
     def test_learned_listening_time_reaches_prompt_and_meta(self):
         listens = [listen(day, 7, 30, minutes_after_publish=199) for day in (24, 25, 26, 27)]

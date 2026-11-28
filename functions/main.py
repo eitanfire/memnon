@@ -2692,7 +2692,6 @@ def _build_daily_feed_prompt(
     listening_estimate: dict | None = None,
 ) -> str:
     preferred_name = (_safe_string(user_data.get("preferred_name")) or _safe_string(user_data.get("name")) or "teacher").strip()
-    spoken_name = (_safe_string(user_data.get("spoken_name")) or preferred_name).strip()
     style = _normalize_reflection_style(user_data.get("reflection_style"))
     capped_thread_keys = capped_thread_keys or set()
     subjects = _safe_string(user_data.get("subjects"))
@@ -2761,7 +2760,7 @@ def _build_daily_feed_prompt(
     else:
         # Until a listening window is learned, a time of day is a guess.
         greeting_rule = (
-            f"- Open with a time-neutral greeting: begin the opening with \"Hi {_greeting_name(spoken_name)},\". The listening time "
+            f"- Open with a time-neutral greeting: begin the opening with \"Hi {_greeting_name(preferred_name)},\". The listening time "
             "is unknown, so never guess when the listener is hearing this: no \"good morning\", \"this morning\", "
             "\"tonight\" or similar. Times of calendar events (\"4 PM\", \"Saturday afternoon\") are fine."
         )
@@ -2792,7 +2791,8 @@ def _build_daily_feed_prompt(
             "- Weather is at most one short \"Outside context\" micro-cue near the opening.\n"
             "- Weather is a forecast made at release time. Say only what the orientation cue says, in the same plain, "
             "hedged words, never as present fact: never say it is raining, snowing or sunny now, and never describe "
-            "what is falling outside or the sky. Never add rain, snow, storms, cold, heat or wind the cue does not name.\n"
+            "what is falling outside or the sky. Never add rain, snow, storms, cold, heat or wind the cue does not name. "
+            "A temperature is said only as the number the cue gives (\"a high of 14 today\").\n"
             "- Never give the day a weather label (\"a mixed weather day\", \"a snowy day\", \"a colder day ahead\").\n"
             "- Do not weave weather into practical_briefing, reflective_grounding, or meditative_close."
         )
@@ -2945,7 +2945,7 @@ This is for spoken audio. The tone should be warm, grounded, specific, and restr
 
 Episode type: {episode_type}
 Reflection style: {style}
-Person context: display name {preferred_name}; spoken name "{spoken_name}"; {context_line}
+Person context: name {preferred_name}; {context_line}
 Present-day anchor available: {day_anchor}
 Continuity anchor candidate: {continuity_anchor or "none"}
 
@@ -2970,7 +2970,7 @@ Return strict JSON only with this schema:
 Rules:
 - Return JSON only.
 - Write for the ear, not the page.
-- Use the spoken name "{spoken_name}" only if natural.
+- Use the name "{preferred_name}" only if natural. Write it exactly so; pronunciation is handled when the audio is made.
 - Keep each segment within its soft duration budget.
 - Do not produce generic encouragement.
 - The opening must contain a real present-day anchor.
@@ -2990,9 +2990,20 @@ Rules:
 
 
 def _greeting_name(name: str) -> str:
-    """spoken_name can be a pronunciation hint stored with quotes or a full
-    stop ('"Ay-tahn".'); a greeting needs the bare name."""
+    """A bare name: spoken_name in particular can be a pronunciation hint
+    stored with quotes or a full stop ('"Ay-tahn".')."""
     return _safe_string(name).strip().strip("\"'“”‘’.,;:!? ").strip()
+
+
+def _daily_feed_tts_text(text: str, user_data: dict) -> str:
+    """The script is written with the listener's name ("Eitan"); the audio
+    says it the way spoken_name spells it ("Ay-tahn"). Only the TTS input
+    changes; the stored script keeps the written name."""
+    written = _greeting_name(_safe_string(user_data.get("preferred_name")) or _safe_string(user_data.get("name")))
+    spoken = _greeting_name(user_data.get("spoken_name"))
+    if not text or not written or not spoken or written == spoken:
+        return text
+    return re.sub(rf"(?<!\w){re.escape(written)}(?!\w)", spoken, text)
 
 
 _TIMED_GREETING_RE = re.compile(r"^\s*good\s+(morning|afternoon|evening|day)\b(\s*,\s*[^.!?,]{1,40})?\s*[,.!]?\s*", re.I)
@@ -3000,7 +3011,7 @@ _NEUTRAL_GREETING_RE = re.compile(r"^\s*(hi|hello|hey)\b", re.I)
 _LOWERCASE_AFTER_GREETING = {"today", "it's", "it", "as", "this", "the", "here", "there", "we", "a"}
 
 
-def _ensure_neutral_greeting(opening: str, spoken_name: str) -> tuple[str, bool]:
+def _ensure_neutral_greeting(opening: str, name: str) -> tuple[str, bool]:
     """With no learned listening time, the opening starts "Hi <name>," and
     never with a timed greeting. Returns the opening and whether it changed."""
     text = _safe_string(opening)
@@ -3009,7 +3020,7 @@ def _ensure_neutral_greeting(opening: str, spoken_name: str) -> tuple[str, bool]
     rest = _TIMED_GREETING_RE.sub("", text, count=1).lstrip()
     if not rest:
         return text, False
-    name = _greeting_name(spoken_name)
+    name = _greeting_name(name)
     greeting = f"Hi {name}," if name else "Hi,"
     first_word = rest.split(" ", 1)[0].lower()
     if first_word in _LOWERCASE_AFTER_GREETING:
@@ -3023,7 +3034,6 @@ def _build_opening_weather_rewrite_prompt(
     weather_context: dict,
 ) -> str:
     preferred_name = (_safe_string(user_data.get("preferred_name")) or _safe_string(user_data.get("name")) or "teacher").strip()
-    spoken_name = (_safe_string(user_data.get("spoken_name")) or preferred_name).strip()
     return f"""You are revising exactly one segment of a private daily audio briefing for {preferred_name}.
 
 Revise only the opening segment below. Keep the date anchor and tone intact. Add at most one short weather micro-cue near the end of the opening.
@@ -3050,7 +3060,7 @@ Rules:
 - Name only the conditions in the micro-cue text. Never add rain, snow or storms it does not name.
 - Do not change any greeting or time-of-day word already in the opening.
 - Do not mention calendar, tasks, classrooms, or students unless they were already present.
-- Use the spoken name "{spoken_name}" only if natural.
+- Use the name "{preferred_name}" only if natural. Write it exactly so; pronunciation is handled when the audio is made.
 """
 
 
@@ -3432,11 +3442,7 @@ def _build_daily_feed_episode(uid: str, user_data: dict, now_utc: datetime | Non
     # commute day: bad weather may earn a traffic check in the cue.
     commute_day = _is_commute_day(user_data, local_now, calendar_events)
     weather_context = with_commute_nudge(weather_context, commute_day)
-    spoken_name = (
-        _safe_string(user_data.get("spoken_name"))
-        or _safe_string(user_data.get("preferred_name"))
-        or _safe_string(user_data.get("name"))
-    ).strip()
+    display_name = (_safe_string(user_data.get("preferred_name")) or _safe_string(user_data.get("name"))).strip()
 
     def _save_episode_from_result(result: dict, selected_type: str, weather_applied: bool = False) -> dict:
         time_anchor = _safe_string(result.get("time_anchor"))
@@ -3455,7 +3461,7 @@ def _build_daily_feed_episode(uid: str, user_data: dict, now_utc: datetime | Non
             segments.pop("calendar_today", None)
         greeting_enforced = False
         if not listening_estimate.get("known") and segments.get("opening"):
-            segments["opening"], greeting_enforced = _ensure_neutral_greeting(segments["opening"], spoken_name)
+            segments["opening"], greeting_enforced = _ensure_neutral_greeting(segments["opening"], display_name)
         tasks_used, task_drop_suggested = _overview_tasks_used(result, overview_tasks)
         script_text, segments_used = _assemble_daily_feed_script(segments)
         if not script_text:
@@ -3560,15 +3566,15 @@ def _build_daily_feed_episode(uid: str, user_data: dict, now_utc: datetime | Non
         }
         try:
             audio_bytes, mixed_meta = synthesize_daily_brief_bytes(
-                professional_text=professional_text,
-                reflective_text=reflective_text,
+                professional_text=_daily_feed_tts_text(professional_text, user_data),
+                reflective_text=_daily_feed_tts_text(reflective_text, user_data),
                 voice=voice,
             )
             audio_mix_meta.update(mixed_meta or {})
         except Exception as exc:
             print(f"[{uid}] Daily brief music mix unavailable, falling back to spoken audio only: {exc}")
             audio_mix_meta["mix_fallback_reason"] = str(exc)[:240]
-            audio_bytes = synthesize_reflection_bytes(script_text, voice=voice)
+            audio_bytes = synthesize_reflection_bytes(_daily_feed_tts_text(script_text, user_data), voice=voice)
         storage_path = _upload_daily_feed_audio(uid, episode_id, audio_bytes)
         duration_seconds = _estimate_audio_duration_seconds(script_text)
         # The model under-reports voices it drew on; a voice named in the

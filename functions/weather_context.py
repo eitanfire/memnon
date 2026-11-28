@@ -15,6 +15,10 @@ WEATHER_MICRO_CUE_LABEL = "Outside context"
 # this daily probability. Below it the day's weathercode (the worst condition
 # expected anywhere in the day) overstates what the listener will see.
 WEATHER_PRECIP_SURFACE_PROBABILITY = 60
+# Temperature is spoken only at these extremes of the day's forecast high,
+# and only as a number ("A high of 14 today."), never as a kind of day.
+WEATHER_EXTREME_COLD_HIGH_F = 20
+WEATHER_EXTREME_HOT_HIGH_F = 95
 HOME_ANCHOR_PREFIX = "home:"
 # Conditions that can slow a drive enough to be worth a traffic check.
 COMMUTE_NUDGE_DAY_TYPES = {"snowy", "icy", "stormy", "rainy"}
@@ -81,19 +85,27 @@ def _precip_likelihood_phrase(noun: str, precip_probability: int) -> str:
     return f"{noun} {verb} possible today."
 
 
-def _build_orientation_cue(day_type: str, precip_probability: int) -> str:
-    """Only rain, snow, storms and ice at or above the surfacing probability
-    are spoken. Everything else (temperature, wind, "mixed" days) says nothing:
-    a day-level label is not something the forecast can stand behind."""
+def _is_extreme_high(high: float) -> bool:
+    return high <= WEATHER_EXTREME_COLD_HIGH_F or high >= WEATHER_EXTREME_HOT_HIGH_F
+
+
+def _build_orientation_cue(day_type: str, precip_probability: int, high: float) -> str:
+    """Only rain, snow, storms and ice at or above the surfacing probability,
+    and an extreme forecast high, are spoken. Everything else (mild or merely
+    cold temperatures, wind, "mixed" days) says nothing: a day-level label is
+    not something the forecast can stand behind."""
+    parts = []
     if day_type in PRECIP_DAY_TYPES:
-        return _precip_likelihood_phrase(PRECIP_NOUNS[day_type], precip_probability)
-    return ""
+        parts.append(_precip_likelihood_phrase(PRECIP_NOUNS[day_type], precip_probability))
+    if _is_extreme_high(high):
+        parts.append(f"A high of {round(high)} today.")
+    return " ".join(parts)
 
 
-def _weather_should_surface(day_type: str) -> tuple[bool, str]:
+def _weather_should_surface(day_type: str, high: float) -> tuple[bool, str]:
     # day_type is only a precipitation type at or above the surfacing
     # probability (see _forecast_day_type).
-    if day_type in PRECIP_DAY_TYPES:
+    if day_type in PRECIP_DAY_TYPES or _is_extreme_high(high):
         return True, ""
     return False, "below_precip_threshold"
 
@@ -311,8 +323,8 @@ def load_weather_context(
     wind_speed = float((daily.get("wind_speed_10m_max") or [0])[0])
     weather_code = int((daily.get("weathercode") or [3])[0])
     day_type = _forecast_day_type(weather_code, precip_probability)
-    orientation_cue = _build_orientation_cue(day_type, precip_probability)
-    should_surface, omission_reason = _weather_should_surface(day_type)
+    orientation_cue = _build_orientation_cue(day_type, precip_probability, high)
+    should_surface, omission_reason = _weather_should_surface(day_type, high)
 
     context = {
         "day_type": day_type,

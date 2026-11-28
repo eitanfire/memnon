@@ -278,5 +278,39 @@ class WeatherContextTests(unittest.TestCase):
         self.assertEqual(ice["day_type"], "icy")
         self.assertIn("traffic", self.weather.with_commute_nudge(ice, True)["micro_cue_text"])
 
+    def test_commute_nudge_at_the_exact_threshold(self):
+        (snow60, _, _), _ = self._forecast(self.CACHED, code=73, probability=60)
+        self.assertIn("traffic", self.weather.with_commute_nudge(snow60, True)["micro_cue_text"])
+        (ice60, _, _), _ = self._forecast(self.CACHED, code=67, probability=60)
+        self.assertIn("traffic", self.weather.with_commute_nudge(ice60, True)["micro_cue_text"])
+        (snow59, _, _), _ = self._forecast(self.CACHED, code=73, probability=59)
+        self.assertFalse(snow59["should_surface"])
+        self.assertNotIn("traffic", self.weather.with_commute_nudge(snow59, True)["micro_cue_text"])
+
+    def test_extreme_cold_alone_does_not_nudge_the_commute(self):
+        # Surfaced for the temperature, but no snow or ice at threshold.
+        (frigid, _, _), _ = self._forecast(self.CACHED, code=73, probability=40, high=14.0, low=2.0)
+        self.assertTrue(frigid["should_surface"])
+        self.assertNotIn("traffic", self.weather.with_commute_nudge(frigid, True)["micro_cue_text"])
+
+    def test_temperature_is_spoken_only_at_extremes_as_a_number(self):
+        cases = [(20.0, "A high of 20 today."), (14.4, "A high of 14 today."), (95.0, "A high of 95 today."),
+                 (101.0, "A high of 101 today."), (21.0, ""), (94.0, "")]
+        for high, cue in cases:
+            (context, _, _), _ = self._forecast(self.CACHED, code=1, probability=0, high=high, low=high - 15)
+            self.assertEqual(context["orientation_cue"], cue, high)
+            self.assertEqual(context["should_surface"], bool(cue), high)
+            for label in ("cold day", "hot day", "colder", "mixed", "frigid", "heat"):
+                self.assertNotIn(label, context["orientation_cue"].lower())
+
+    def test_extreme_temperature_joins_a_precipitation_cue(self):
+        (context, _, _), _ = self._forecast(self.CACHED, code=73, probability=85, high=12.0, low=0.0)
+        self.assertEqual(context["orientation_cue"], "Snow is likely today. A high of 12 today.")
+
+    def test_wind_stays_off(self):
+        (context, _, _), _ = self._forecast(self.CACHED, code=1, probability=0, high=60.0, low=40.0, wind=45.0)
+        self.assertFalse(context["should_surface"])
+        self.assertEqual(context["orientation_cue"], "")
+
 if __name__ == "__main__":
     unittest.main()
