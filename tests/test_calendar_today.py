@@ -244,8 +244,8 @@ class CalendarTodayTests(unittest.TestCase):
         prompt = prompts[0]
         self.assertIn("TODAY'S CALENDAR", prompt)
         self.assertIn("[C1] all day — Conference week", prompt)
-        self.assertIn("[C2] 9 AM to 9:45 AM — Staff meeting (at Room 214)", prompt)
-        self.assertIn("[C4] 1:30 PM to 2:30 PM — Dentist", prompt)
+        self.assertIn("[C2] Monday morning, 9 AM to 9:45 AM — Staff meeting (at Room 214)", prompt)
+        self.assertIn("[C4] Monday afternoon, 1:30 PM to 2:30 PM — Dentist", prompt)
         self.assertNotIn("Declined thing", prompt)
         self.assertNotIn("Hidden calendar event", prompt)
         self.assertIn("Say each time exactly as given", prompt)

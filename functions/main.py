@@ -54,7 +54,7 @@ from audio_generation import synthesize_daily_brief_bytes, synthesize_reflection
 from hf_inference import EMBEDDING_MODEL, EMBEDDING_PROVIDER, embed_text, embed_text_details, embedding_runtime_status
 import connector
 from lanes import daily_feed_passages, extract_themes, professional_prompt, reflect_prompt, teaching_practical_prompt
-from weather_context import clear_weather_cache_fields, load_weather_context
+from weather_context import clear_weather_cache_fields, load_weather_context, with_commute_nudge
 from capture_tokens import (
     bearer_token as _bearer_token,
     capture_token_summary,
@@ -224,6 +224,15 @@ DAILY_FEED_CONTEXT_PACK_MAX_AGE_DAYS = 3
 DAILY_FEED_CONTEXT_PACK_MAX_CHARS = 14000
 DAILY_FEED_ANCHOR_SOURCES = ("recent_note", "context_pack_therapy", "context_pack_other", "tasks", "calendar", "day")
 DAILY_FEED_AUDIO_PREFIX = "daily-feed"
+# Audio fetches, logged per user so the brief can learn when it is heard.
+DAILY_FEED_LISTENS_COLLECTION = "daily_feed_listens"
+DAILY_FEED_LISTEN_WINDOW_DAYS = 21
+DAILY_FEED_LISTEN_FETCH_LIMIT = 300
+# A first, unranged fetch this soon after publish is the podcast app's
+# prefetch, not the listener pressing play.
+DAILY_FEED_PREFETCH_WINDOW_MINUTES = 45
+# Fewer listening days than this and the estimate is "unknown".
+DAILY_FEED_LISTEN_MIN_DAYS = 3
 DAILY_FEED_ROUTE_BASE = f"{API_BASE}/feed"
 FOUNDER_METRICS_EMAILS = {
     email.strip().lower()
@@ -1874,6 +1883,26 @@ def _spoken_event_time(event: dict) -> str:
     return text
 
 
+def _event_day_and_part(event: dict) -> str:
+    """Weekday and part of day ("Saturday afternoon") for the prompt, so the
+    model can tell a weekend drink from a school meeting."""
+    if event.get("all_day"):
+        return ""
+    start = datetime.fromisoformat(event["start"])
+    return f"{start.strftime('%A')} {_part_of_day(start.hour)}"
+
+
+def _is_commute_day(user_data: dict, local_now: datetime, calendar_events: list[dict] | None) -> bool:
+    if local_now.weekday() < 5:
+        return True
+    home = _normalize_for_match(_safe_string(user_data.get("home_address")))
+    for event in calendar_events or []:
+        location = _normalize_for_match(_safe_string(event.get("location")))
+        if not event.get("all_day") and location and location != home:
+            return True
+    return False
+
+
 def _calendar_event_ref(index: int) -> str:
     return f"C{index + 1}"
 
@@ -2072,6 +2101,132 @@ def _load_latest_daily_feed_episode(uid: str) -> dict | None:
     payload = snap.to_dict() or {}
     payload["id"] = snap.id
     return payload
+
+
+def _feed_listen_ua_family(user_agent: str) -> str:
+    """Coarse client family from a User-Agent; never the raw string."""
+    ua = (user_agent or "").lower()
+    for needle, family in (
+        ("overcast", "overcast"),
+        ("pocket casts", "pocket_casts"),
+        ("pocketcasts", "pocket_casts"),
+        ("castro", "castro"),
+        ("spotify", "spotify"),
+        ("podcasts/", "apple_podcasts"),
+        ("applecoremedia", "apple_podcasts"),
+        ("itunes", "apple_podcasts"),
+        ("watchos", "apple_watch"),
+        ("mozilla", "browser"),
+    ):
+        if needle in ua:
+            return family
+    return "other" if ua else "unknown"
+
+
+def _feed_listen_range_start(range_header: str) -> int | None:
+    match = re.match(r"\s*bytes\s*=\s*(\d*)\s*-", range_header or "")
+    if not match:
+        return None
+    return int(match.group(1)) if match.group(1) else 0
+
+
+def _coerce_utc(raw) -> datetime | None:
+    """_coerce_datetime returns naive UTC; make it aware for clock math."""
+    value = _coerce_datetime(raw)
+    return value.replace(tzinfo=timezone.utc) if value is not None else None
+
+
+def _record_feed_listen(uid: str, kind: str, episode_id: str, published_at=None, now_utc: datetime | None = None) -> None:
+    """Log one audio fetch: when, Range start, client family. No IP, no raw
+    User-Agent. Fail-silent: logging never blocks the audio."""
+    try:
+        now_utc = now_utc or datetime.now(timezone.utc)
+        range_header = request.headers.get("Range", "")
+        published = _coerce_utc(published_at)
+        _get_db().collection("users").document(uid).collection(DAILY_FEED_LISTENS_COLLECTION).add({
+            "fetched_at": now_utc,
+            "kind": kind,
+            "episode_id": episode_id,
+            "range_present": bool(range_header),
+            "range_start": _feed_listen_range_start(range_header),
+            "ua_family": _feed_listen_ua_family(request.headers.get("User-Agent", "")),
+            "minutes_after_publish": (
+                round((now_utc - published).total_seconds() / 60, 1) if published is not None else None
+            ),
+        })
+    except Exception as exc:
+        print(f"[{uid}] Feed listen not logged: {type(exc).__name__}")
+
+
+def _load_feed_listens(uid: str, now_utc: datetime) -> list[dict]:
+    since = now_utc - timedelta(days=DAILY_FEED_LISTEN_WINDOW_DAYS)
+    docs = (
+        _get_db().collection("users").document(uid).collection(DAILY_FEED_LISTENS_COLLECTION)
+        .where("fetched_at", ">=", since)
+        .limit(DAILY_FEED_LISTEN_FETCH_LIMIT)
+        .stream()
+    )
+    return [doc.to_dict() or {} for doc in docs]
+
+
+def _estimate_listening_time(listens: list[dict], tz: ZoneInfo) -> dict:
+    """When the listener actually plays the brief, learned from audio fetches.
+
+    Heuristic: a fetch looks like playback when its Range starts past byte 0
+    (streaming or resuming), when it repeats an earlier fetch of the same
+    episode, or when it comes at least DAILY_FEED_PREFETCH_WINDOW_MINUTES
+    after publish. Anything else (the first unranged or bytes=0- fetch right
+    after publish) is the app's prefetch and is ignored. Per local day the
+    earliest playback-shaped fetch counts; the estimate is the median of those
+    times. Fewer than DAILY_FEED_LISTEN_MIN_DAYS days -> unknown."""
+    ordered = sorted(
+        (item for item in listens if _coerce_utc(item.get("fetched_at")) is not None),
+        key=lambda item: _coerce_utc(item.get("fetched_at")),
+    )
+    seen: set[tuple[str, str]] = set()
+    first_by_day: dict[date, datetime] = {}
+    prefetch_ignored = 0
+    for item in ordered:
+        fetched = _coerce_utc(item.get("fetched_at"))
+        key = (_safe_string(item.get("kind")), _safe_string(item.get("episode_id")))
+        repeat = key in seen
+        seen.add(key)
+        range_start = item.get("range_start")
+        minutes_after = item.get("minutes_after_publish")
+        late = isinstance(minutes_after, (int, float)) and minutes_after >= DAILY_FEED_PREFETCH_WINDOW_MINUTES
+        if not (repeat or (isinstance(range_start, int) and range_start > 0) or late):
+            prefetch_ignored += 1
+            continue
+        local = fetched.astimezone(tz)
+        if local.date() not in first_by_day or local < first_by_day[local.date()]:
+            first_by_day[local.date()] = local
+    minutes = sorted(t.hour * 60 + t.minute for t in first_by_day.values())
+    estimate = {
+        "known": len(minutes) >= DAILY_FEED_LISTEN_MIN_DAYS,
+        "days_observed": len(minutes),
+        "fetches_considered": len(ordered),
+        "prefetch_ignored": prefetch_ignored,
+        "minute_of_day": None,
+    }
+    if estimate["known"]:
+        mid = len(minutes) // 2
+        estimate["minute_of_day"] = minutes[mid] if len(minutes) % 2 else (minutes[mid - 1] + minutes[mid]) // 2
+    return estimate
+
+
+def _part_of_day(hour: int) -> str:
+    # The brief releases a little after 4 AM; that is morning, not night.
+    if 4 <= hour < 12:
+        return "morning"
+    if 12 <= hour < 17:
+        return "afternoon"
+    if 17 <= hour < 21:
+        return "evening"
+    return "night"
+
+
+def _spoken_minute_of_day(minute_of_day: int) -> str:
+    return _spoken_clock(datetime(2000, 1, 1, minute_of_day // 60, minute_of_day % 60))
 
 
 def _build_daily_feed_status(uid: str, user_data: dict, now_utc: datetime | None = None) -> dict:
@@ -2535,9 +2690,9 @@ def _build_daily_feed_prompt(
     context_pack: dict | None = None,
     prior_episode: dict | None = None,
     capped_thread_keys: set[str] | None = None,
+    listening_estimate: dict | None = None,
 ) -> str:
     preferred_name = (_safe_string(user_data.get("preferred_name")) or _safe_string(user_data.get("name")) or "teacher").strip()
-    spoken_name = (_safe_string(user_data.get("spoken_name")) or preferred_name).strip()
     style = _normalize_reflection_style(user_data.get("reflection_style"))
     capped_thread_keys = capped_thread_keys or set()
     subjects = _safe_string(user_data.get("subjects"))
@@ -2587,6 +2742,35 @@ def _build_daily_feed_prompt(
             "Keep reflective_grounding to one or two honest sentences about the day ahead, and use the present-day "
             "anchor as the continuity_anchor.\n"
         )
+    # The model is never told a clock time unless we give it one, and it
+    # invents greetings otherwise. Greet for when the brief is heard.
+    release_time = f"{local_now.strftime('%A')} at {_spoken_clock(local_now)} ({_part_of_day(local_now.hour)})"
+    listening_minute = (listening_estimate or {}).get("minute_of_day") if (listening_estimate or {}).get("known") else None
+    if listening_minute is not None:
+        expected_listening = (
+            f"around {_spoken_minute_of_day(listening_minute)} ({_part_of_day(listening_minute // 60)}), "
+            f"learned from {listening_estimate.get('days_observed')} days of playback"
+        )
+    else:
+        expected_listening = "unknown"
+    if listening_minute is not None:
+        greeting_rule = (
+            "- Any greeting or time-of-day word (\"good morning\", \"this afternoon\", \"tonight\") is for when the "
+            "listener will hear the brief: use the expected listening time above, never the release time."
+        )
+    else:
+        # Until a listening window is learned, a time of day is a guess.
+        greeting_rule = (
+            f"- Open with a time-neutral greeting: begin the opening with \"Hi {_greeting_name(preferred_name)},\". The listening time "
+            "is unknown, so never guess when the listener is hearing this: no \"good morning\", \"this morning\", "
+            "\"tonight\" or similar. Times of calendar events (\"4 PM\", \"Saturday afternoon\") are fine."
+        )
+    timing_block = (
+        "--- WHEN THIS IS HEARD ---\n"
+        f"Release time: {release_time}\n"
+        f"Expected listening time: {expected_listening}\n\n"
+    )
+
     weather_block = ""
     weather_is_speakable = bool(weather_context) and (
         "should_surface" not in weather_context
@@ -2595,10 +2779,29 @@ def _build_daily_feed_prompt(
     if weather_is_speakable:
         weather_block = (
             "--- WEATHER CONTEXT ---\n"
-            f"Day type: {_safe_string(weather_context.get('day_type'))}\n"
-            f"Temperature: {_safe_string(weather_context.get('temperature_summary'))}\n"
-            f"Precipitation: {_safe_string(weather_context.get('precipitation_summary'))}\n"
-            f"Orientation cue: {_safe_string(weather_context.get('orientation_cue'))}\n\n"
+            + (
+                f"Chance of precipitation (daily maximum): {weather_context['precipitation_probability']}%\n"
+                if weather_context.get("precipitation_probability") is not None else ""
+            )
+            + f"Orientation cue: {_safe_string(weather_context.get('orientation_cue'))}\n"
+            "This is a forecast made at release time, not an observation.\n\n"
+        )
+    if weather_block:
+        weather_rules = (
+            "- Do not create a weather segment.\n"
+            "- Weather is at most one short \"Outside context\" micro-cue near the opening.\n"
+            "- Weather is a forecast made at release time. Say only what the orientation cue says, in the same plain, "
+            "hedged words, never as present fact: never say it is raining, snowing or sunny now, and never describe "
+            "what is falling outside or the sky. Never add rain, snow, storms, cold, heat or wind the cue does not name. "
+            "A temperature is said only as the number the cue gives (\"a high of 14 today\").\n"
+            "- Never give the day a weather label (\"a mixed weather day\", \"a snowy day\", \"a colder day ahead\").\n"
+            "- Do not weave weather into practical_briefing, reflective_grounding, or meditative_close."
+        )
+    else:
+        # No examples of weather words here: the model echoes them.
+        weather_rules = (
+            "- No weather was given. Say nothing at all about weather, temperature, the season's conditions or the "
+            "sky, and never give the day a weather label."
         )
     guides_block = ""
     if guide_passages:
@@ -2668,7 +2871,9 @@ def _build_daily_feed_prompt(
     if calendar_events:
         event_lines = []
         for index, event in enumerate(calendar_events):
-            line = f"[{_calendar_event_ref(index)}] {_spoken_event_time(event)} — {event['title']}"
+            day_and_part = _event_day_and_part(event)
+            when = f"{day_and_part}, {_spoken_event_time(event)}" if day_and_part else _spoken_event_time(event)
+            line = f"[{_calendar_event_ref(index)}] {when} — {event['title']}"
             if event.get("location"):
                 line += f" (at {event['location']})"
             if event.get("people"):
@@ -2724,6 +2929,13 @@ def _build_daily_feed_prompt(
             "- If a task is clearly tied to an appointment, today_overview may say so in a few words.\n"
             "- The names after \"with\" are the people the listener meets today. Use them to know who is who; "
             "never move one person's matters onto another.\n"
+            "- Infer what kind of event each one likely is from the venue type, the weekday and the time of day: "
+            "a weekend or evening event at a cidery, brewery, bar, restaurant, cafe or park is most likely social or "
+            "leisure time. Hold the inference lightly (\"time with friends\", not a guess at its purpose), and never "
+            "connect a leisure event to work threads, students, tasks, reflections or wisdom voices. If an event "
+            "lists names after \"with\", those names outrank any inference.\n"
+            "- Each calendar event is spoken once, in calendar_today, which must not be empty. practical_briefing, the "
+            "opening and every other segment must not name or restate a calendar event.\n"
         )
 
     anchor_source_options = ", ".join(DAILY_FEED_ANCHOR_SOURCES)
@@ -2734,11 +2946,11 @@ This is for spoken audio. The tone should be warm, grounded, specific, and restr
 
 Episode type: {episode_type}
 Reflection style: {style}
-Person context: display name {preferred_name}; spoken name "{spoken_name}"; {context_line}
+Person context: name {preferred_name}; {context_line}
 Present-day anchor available: {day_anchor}
 Continuity anchor candidate: {continuity_anchor or "none"}
 
-{weather_block}{tasks_block}{calendar_block}{guides_block}{context_pack_block}{reflection_heading}
+{timing_block}{weather_block}{tasks_block}{calendar_block}{guides_block}{context_pack_block}{reflection_heading}
 {notes_block}
 
 Return strict JSON only with this schema:
@@ -2759,15 +2971,14 @@ Return strict JSON only with this schema:
 Rules:
 - Return JSON only.
 - Write for the ear, not the page.
-- Use the spoken name "{spoken_name}" only if natural.
+- Use the name "{preferred_name}" only if natural. Write it exactly so; pronunciation is handled when the audio is made.
 - Keep each segment within its soft duration budget.
 - Do not produce generic encouragement.
 - The opening must contain a real present-day anchor.
+{greeting_rule}
 - The reflective grounding must contain a real continuity anchor drawn from reflection history when any exists.
 - Set calendar_today to an empty string unless today's calendar is provided above.
-- Do not create a weather segment.
-- If weather is relevant, treat it only as a short "Outside context" micro-cue near the opening.
-- Do not weave weather into practical_briefing, reflective_grounding, or meditative_close.
+{weather_rules}
 - Keep meditative_close concise; it is the seed of a future optional meditative-only feed.
 - If there is too little specific material, be sparse rather than repetitive.
 - Never repeat a sentence or phrase from one segment in another.
@@ -2779,13 +2990,51 @@ Rules:
 {prior_rules}{context_pack_rules}{quiet_rules}{tasks_rules}{calendar_rules}"""
 
 
+def _greeting_name(name: str) -> str:
+    """A bare name: spoken_name in particular can be a pronunciation hint
+    stored with quotes or a full stop ('"Ay-tahn".')."""
+    return _safe_string(name).strip().strip("\"'“”‘’.,;:!? ").strip()
+
+
+def _daily_feed_tts_text(text: str, user_data: dict) -> str:
+    """The script is written with the listener's name ("Eitan"); the audio
+    says it the way spoken_name spells it ("Ay-tahn"). Only the TTS input
+    changes; the stored script keeps the written name."""
+    written = _greeting_name(_safe_string(user_data.get("preferred_name")) or _safe_string(user_data.get("name")))
+    spoken = _greeting_name(user_data.get("spoken_name"))
+    if not text or not written or not spoken or written == spoken:
+        return text
+    return re.sub(rf"(?<!\w){re.escape(written)}(?!\w)", spoken, text)
+
+
+_TIMED_GREETING_RE = re.compile(r"^\s*good\s+(morning|afternoon|evening|day)\b(\s*,\s*[^.!?,]{1,40})?\s*[,.!]?\s*", re.I)
+_NEUTRAL_GREETING_RE = re.compile(r"^\s*(hi|hello|hey)\b", re.I)
+_LOWERCASE_AFTER_GREETING = {"today", "it's", "it", "as", "this", "the", "here", "there", "we", "a"}
+
+
+def _ensure_neutral_greeting(opening: str, name: str) -> tuple[str, bool]:
+    """With no learned listening time, the opening starts "Hi <name>," and
+    never with a timed greeting. Returns the opening and whether it changed."""
+    text = _safe_string(opening)
+    if not text or _NEUTRAL_GREETING_RE.match(text):
+        return text, False
+    rest = _TIMED_GREETING_RE.sub("", text, count=1).lstrip()
+    if not rest:
+        return text, False
+    name = _greeting_name(name)
+    greeting = f"Hi {name}," if name else "Hi,"
+    first_word = rest.split(" ", 1)[0].lower()
+    if first_word in _LOWERCASE_AFTER_GREETING:
+        return f"{greeting} {rest[0].lower()}{rest[1:]}", True
+    return f"{greeting[:-1]}. {rest}", True
+
+
 def _build_opening_weather_rewrite_prompt(
     user_data: dict,
     opening: str,
     weather_context: dict,
 ) -> str:
     preferred_name = (_safe_string(user_data.get("preferred_name")) or _safe_string(user_data.get("name")) or "teacher").strip()
-    spoken_name = (_safe_string(user_data.get("spoken_name")) or preferred_name).strip()
     return f"""You are revising exactly one segment of a private daily audio briefing for {preferred_name}.
 
 Revise only the opening segment below. Keep the date anchor and tone intact. Add at most one short weather micro-cue near the end of the opening.
@@ -2807,8 +3056,12 @@ Rules:
 - Prefer the label "Outside context".
 - Keep the weather line short and spoken naturally.
 - Do not turn this into a forecast readout.
+- The cue is a forecast made before the listener wakes. Speak it in plain, hedged words like the cue itself ("snow is possible today"), never as present fact; never describe the sky or what is falling outside.
+- Never give the day a weather label ("a mixed weather day", "a snowy day", "a colder day ahead").
+- Name only the conditions in the micro-cue text. Never add rain, snow or storms it does not name.
+- Do not change any greeting or time-of-day word already in the opening.
 - Do not mention calendar, tasks, classrooms, or students unless they were already present.
-- Use the spoken name "{spoken_name}" only if natural.
+- Use the name "{preferred_name}" only if natural. Write it exactly so; pronunciation is handled when the audio is made.
 """
 
 
@@ -2880,6 +3133,9 @@ def _build_daily_feed_generation_meta(
             "label": _safe_string(weather_context.get("micro_cue_label")) if weather_applied else "",
             "source": _safe_string(weather_diagnostics.get("source")),
             "day_type": _safe_string(weather_context.get("day_type")),
+            "forecast_condition": _safe_string(weather_context.get("forecast_condition")),
+            "precipitation_probability": weather_context.get("precipitation_probability"),
+            "commute_nudge": bool(weather_context.get("commute_nudge")) and weather_applied,
             "omission_reason": "" if weather_applied else _safe_string(weather_context.get("omission_reason")),
             "unavailable_reason": _safe_string(weather_diagnostics.get("unavailable_reason")),
         },
@@ -3036,6 +3292,30 @@ def _build_deterministic_daily_feed_result(
     }
 
 
+def _normalize_for_match(text: str) -> str:
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", (text or "").lower()).split())
+
+
+def _calendar_events_in_segment(segments: dict, calendar_events: list[dict], segment_id: str) -> list[str]:
+    """Refs of calendar events whose title is spoken in one segment."""
+    text = _normalize_for_match(_safe_string((segments or {}).get(segment_id)))
+    if not text:
+        return []
+    refs = []
+    for index, event in enumerate(calendar_events or []):
+        title = _normalize_for_match(_safe_string(event.get("title")))
+        if len(title) >= 4 and re.search(rf"(?<!\w){re.escape(title)}(?!\w)", text):
+            refs.append(_calendar_event_ref(index))
+    return refs
+
+
+def _calendar_events_restated(segments: dict, calendar_events: list[dict]) -> list[str]:
+    """Refs of calendar events spoken both in calendar_today and in
+    practical_briefing. Each event should be said once."""
+    in_calendar = set(_calendar_events_in_segment(segments, calendar_events, "calendar_today"))
+    return [ref for ref in _calendar_events_in_segment(segments, calendar_events, "practical_briefing") if ref in in_calendar]
+
+
 def _assemble_daily_feed_script(segments: dict) -> tuple[str, list[str]]:
     ordered_ids = ["opening", "today_overview", "practical_briefing", "calendar_today", "reflective_grounding", "meditative_close"]
     parts = []
@@ -3124,6 +3404,13 @@ def _build_daily_feed_episode(uid: str, user_data: dict, now_utc: datetime | Non
 
     recent_notes_available = _daily_feed_has_recent_reflection(notes, local_now)
 
+    # When the brief is actually heard, learned from audio fetches. Fail-silent.
+    try:
+        listening_estimate = _estimate_listening_time(_load_feed_listens(uid, now_utc), local_now.tzinfo)
+    except Exception as exc:
+        print(f"[{uid}] Listening estimate unavailable: {type(exc).__name__}")
+        listening_estimate = {"known": False, "days_observed": 0, "fetches_considered": 0, "prefetch_ignored": 0, "minute_of_day": None}
+
     episode_type = "standard"
     recent_voice_ids = _daily_feed_recent_voice_ids(user_data, today)
     try:
@@ -3152,6 +3439,12 @@ def _build_daily_feed_episode(uid: str, user_data: dict, now_utc: datetime | Non
         print(f"[{uid}] Calendar unavailable: {exc}")
         calendar_events, calendar_omission_reason = [], "unexpected_calendar_exception"
 
+    # A workday, or a day with an appointment somewhere other than home, is a
+    # commute day: bad weather may earn a traffic check in the cue.
+    commute_day = _is_commute_day(user_data, local_now, calendar_events)
+    weather_context = with_commute_nudge(weather_context, commute_day)
+    display_name = (_safe_string(user_data.get("preferred_name")) or _safe_string(user_data.get("name"))).strip()
+
     def _save_episode_from_result(result: dict, selected_type: str, weather_applied: bool = False) -> dict:
         time_anchor = _safe_string(result.get("time_anchor"))
         continuity_anchor = _safe_string(result.get("continuity_anchor"))
@@ -3167,6 +3460,9 @@ def _build_daily_feed_episode(uid: str, user_data: dict, now_utc: datetime | Non
         if not calendar_events:
             # Nothing was offered, so anything here is invented.
             segments.pop("calendar_today", None)
+        greeting_enforced = False
+        if not listening_estimate.get("known") and segments.get("opening"):
+            segments["opening"], greeting_enforced = _ensure_neutral_greeting(segments["opening"], display_name)
         tasks_used, task_drop_suggested = _overview_tasks_used(result, overview_tasks)
         script_text, segments_used = _assemble_daily_feed_script(segments)
         if not script_text:
@@ -3236,6 +3532,18 @@ def _build_daily_feed_episode(uid: str, user_data: dict, now_utc: datetime | Non
             "threads_capped": sorted(capped_threads),
             "notes_dropped_stale": notes_dropped_stale,
             "calendar_people_offered": sum(len(e.get("people") or []) for e in calendar_events),
+            "calendar_restated_in_briefing": _calendar_events_restated(segments, calendar_events),
+            # Spoken in the briefing at all, including when calendar_today was left empty.
+            "calendar_named_in_briefing": _calendar_events_in_segment(segments, calendar_events, "practical_briefing"),
+            "listening": {
+                "known": bool(listening_estimate.get("known")),
+                "minute_of_day": listening_estimate.get("minute_of_day"),
+                "days_observed": listening_estimate.get("days_observed", 0),
+                "fetches_considered": listening_estimate.get("fetches_considered", 0),
+                "prefetch_ignored": listening_estimate.get("prefetch_ignored", 0),
+                "greeting_basis": "listening" if listening_estimate.get("known") else "neutral",
+                "greeting_enforced": greeting_enforced,
+            },
             "voices_excluded_recent": len(recent_voice_ids),
             "context_pack": {
                 "offered": bool(context_pack),
@@ -3259,15 +3567,15 @@ def _build_daily_feed_episode(uid: str, user_data: dict, now_utc: datetime | Non
         }
         try:
             audio_bytes, mixed_meta = synthesize_daily_brief_bytes(
-                professional_text=professional_text,
-                reflective_text=reflective_text,
+                professional_text=_daily_feed_tts_text(professional_text, user_data),
+                reflective_text=_daily_feed_tts_text(reflective_text, user_data),
                 voice=voice,
             )
             audio_mix_meta.update(mixed_meta or {})
         except Exception as exc:
             print(f"[{uid}] Daily brief music mix unavailable, falling back to spoken audio only: {exc}")
             audio_mix_meta["mix_fallback_reason"] = str(exc)[:240]
-            audio_bytes = synthesize_reflection_bytes(script_text, voice=voice)
+            audio_bytes = synthesize_reflection_bytes(_daily_feed_tts_text(script_text, user_data), voice=voice)
         storage_path = _upload_daily_feed_audio(uid, episode_id, audio_bytes)
         duration_seconds = _estimate_audio_duration_seconds(script_text)
         # The model under-reports voices it drew on; a voice named in the
@@ -3390,6 +3698,7 @@ def _build_daily_feed_episode(uid: str, user_data: dict, now_utc: datetime | Non
             context_pack=context_pack,
             prior_episode=prior_episode,
             capped_thread_keys=set(capped_threads),
+            listening_estimate=listening_estimate,
         )
         result = _summarize(
             prompt,
@@ -3937,9 +4246,14 @@ def save_setup():
         "google_tasks_list_name": (data.get("google_tasks_list_name") or "").strip(),
         "active": True,
     }
+    # Used only to geocode the weather forecast; never sent to the model.
+    # Older clients don't send it, so absence leaves it alone.
+    if "home_address" in data:
+        updates["home_address"] = _safe_string(data.get("home_address"))[:200]
     if (
         str(existing_user.get("school_name") or "").strip() != str(school_name).strip()
         or str(existing_user.get("school_state") or "").strip() != str(school_state).strip()
+        or ("home_address" in updates and _safe_string(existing_user.get("home_address")) != updates["home_address"])
     ):
         updates.update(clear_weather_cache_fields())
     user_ref.set(updates, merge=True)
@@ -4813,6 +5127,7 @@ def library_feed_audio(token: str, episode_id: str):
     except Exception as exc:
         print(f"[{user_doc.id}] Could not read library audio {episode_id}: {exc}")
         return ("not found", 404)
+    _record_feed_listen(user_doc.id, "library", episode_id, (snap.to_dict() or {}).get("published_at"))
     return (audio_bytes, 200, {"Content-Type": "audio/mpeg", "Content-Length": str(len(audio_bytes)), "Cache-Control": "private, max-age=3600"})
 
 
@@ -4842,6 +5157,7 @@ def daily_feed_audio(token: str, episode_id: str):
         return ("unavailable", 502)
 
     _log_usage_event(user_doc.id, "fetched_daily_feed_audio", {"episode_id": episode_id})
+    _record_feed_listen(user_doc.id, "daily", episode_id, latest_episode.get("published_at"))
     return (
         audio_bytes,
         200,
