@@ -24,7 +24,11 @@ people_known (optional) names people outright; they lead the section.
 People and household are derived ONLY from sources where the listener is the
 speaker or author (therapy notes, the Growls log, memos where they spoke the
 lane label, typed entries). Ambient multi-speaker recordings never feed it,
-because another speaker's family would be retold as the listener's.
+because another speaker's family would be retold as the listener's. The one
+exception is a diarized note (frontmatter `speakers: diarized`, see
+src/diarization.py): only the turns labelled with the listener's name
+(`speaker_owner`) are used, never its summary or anyone else's turns.
+Unlabelled (legacy) notes keep the rules above.
 """
 from __future__ import annotations
 
@@ -269,8 +273,23 @@ def section_therapy_sessions(notes: List[VaultNote], cfg: Dict[str, Any]) -> Sec
     return section
 
 
+def is_diarized(note: VaultNote) -> bool:
+    return note.meta.get("speakers", "") == "diarized" and bool(note.meta.get("speaker_owner"))
+
+
+def owner_turns(note: VaultNote) -> str:
+    """The listener's own turns from a diarized note's transcript."""
+    from diarization import owner_text
+
+    owner = note.meta.get("speaker_owner", "")
+    labels = [label.strip() for label in note.meta.get("speaker_labels", "").split(",") if label.strip()]
+    return owner_text(markdown_section(note.body, "Transcript"), owner, labels or None)
+
+
 def is_speaker_source(note: VaultNote, cfg: Dict[str, Any]) -> bool:
     """True only where the listener is the speaker or the author."""
+    if is_diarized(note):
+        return True  # but only the owner's turns are read; see speaker_source_text
     if note.type in set(cfg["speaker_types"]):
         return True
     if note.meta.get("routing_reason", "") in set(cfg["speaker_routing_reasons"]):
@@ -287,13 +306,19 @@ def speaker_source_text(notes: List[VaultNote], cfg: Dict[str, Any]) -> str:
     for note in notes:
         if not is_speaker_source(note, cfg):
             continue
-        if note.type == "therapy-index":
+        label = f"{note.created.date().isoformat()} · {note.title}"
+        if is_diarized(note):
+            text = owner_turns(note)
+            if not text.strip():
+                continue
+            label += " · the listener's own words from a recording with other speakers"
+        elif note.type == "therapy-index":
             text = markdown_section(note.body, cfg["therapy_index_section"]) or note.body
         elif note.rel.split("/", 1)[0] in set(cfg["speaker_dirs"]):
             text = note.body
         else:
             text = note_summary(note, 1200)
-        chunk = f"[{note.created.date().isoformat()} · {note.title}]\n{_clip_block(text, 2500)}"
+        chunk = f"[{label}]\n{_clip_block(text, 2500)}"
         if total + len(chunk) > limit:
             break
         chunks.append(chunk)
@@ -301,7 +326,7 @@ def speaker_source_text(notes: List[VaultNote], cfg: Dict[str, Any]) -> str:
     return "\n\n".join(chunks)
 
 
-PEOPLE_PROMPT = """The notes below are the listener's own: therapy notes about them, their own written log, and memos where they are the speaker.
+PEOPLE_PROMPT = """The notes below are the listener's own: therapy notes about them, their own written log, memos where they are the speaker, and the listener's own turns from recordings with other speakers.
 
 List the people in the listener's household and close circle whose relationship to the listener the notes state in so many words.
 Rules:

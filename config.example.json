@@ -37,10 +37,29 @@
       "./src/transcribe.sh",
       "{input_path}",
       "{output_prefix}",
-      "/opt/homebrew/share/whisper-cpp/models/ggml-base.en.bin",
-      "{language}"
+      "{model_path}",
+      "{language}",
+      "gpu"
     ],
-    "_full_transcript_file_template": "{output_prefix}.txt"
+    "_full_transcript_file_template": "{output_prefix}.txt",
+    "_comment_full_models": "Full mode: model_path is the whisper.cpp model; if it fails (missing, out of memory) the run retries once with fallback_model_path. See docs/diarization.md.",
+    "_full_model_path": "/opt/homebrew/share/whisper-cpp/models/ggml-large-v3-turbo.bin",
+    "_full_fallback_model_path": "/opt/homebrew/share/whisper-cpp/models/ggml-base.en.bin"
+  },
+
+  "_comment_diarization": "Optional. Labels who spoke ('Eitan: ...' / 'Speaker 1: ...') using pyannote on a private Hugging Face ZeroGPU Space. Needs whisper.cpp (Full mode) for timestamps, and an HF token in the HF_TOKEN env var or the macOS keychain item named below; never put the token here. Without a token it logs why and keeps the single-voice transcript. Setup: docs/diarization.md",
+  "diarization": {
+    "enabled": false,
+    "_comment_backend": "Options: hf_space | hf_endpoint | local (pyannote.audio on CPU)",
+    "backend": "hf_space",
+    "space_url": "https://your-hf-username-memnon-diarize.hf.space",
+    "endpoint_url": "",
+    "model": "pyannote/speaker-diarization-community-1",
+    "owner_name": "Eitan",
+    "voiceprint_path": "./runtime/voiceprint.json",
+    "match_threshold": 0.55,
+    "keychain_service": "huggingface-token",
+    "timeout_seconds": 600
   },
 
   "ai": {
