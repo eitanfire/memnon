@@ -2214,7 +2214,8 @@ def _estimate_listening_time(listens: list[dict], tz: ZoneInfo) -> dict:
 
 
 def _part_of_day(hour: int) -> str:
-    if 5 <= hour < 12:
+    # The brief releases a little after 4 AM; that is morning, not night.
+    if 4 <= hour < 12:
         return "morning"
     if 12 <= hour < 17:
         return "afternoon"
@@ -2766,8 +2767,13 @@ def _build_daily_feed_prompt(
     if weather_is_speakable:
         weather_block = (
             "--- WEATHER CONTEXT ---\n"
-            f"Day type: {_safe_string(weather_context.get('day_type'))}\n"
-            f"Temperature: {_safe_string(weather_context.get('temperature_summary'))}\n"
+            # "mixed" is a fallback bucket, not a condition; spoken, it
+            # becomes "a mixed weather day".
+            + (
+                f"Day type: {_safe_string(weather_context.get('day_type'))}\n"
+                if weather_context.get("day_type") != "mixed" else ""
+            )
+            + f"Temperature: {_safe_string(weather_context.get('temperature_summary'))}\n"
             f"Precipitation: {_safe_string(weather_context.get('precipitation_summary'))}\n"
             f"Orientation cue: {_safe_string(weather_context.get('orientation_cue'))}\n"
             "This is a forecast made at release time, not an observation.\n\n"
@@ -2944,12 +2950,12 @@ Rules:
 - Keep each segment within its soft duration budget.
 - Do not produce generic encouragement.
 - The opening must contain a real present-day anchor.
-- Any greeting or time-of-day word ("good morning", "this afternoon", "tonight") is for when the listener will hear the brief: use the expected listening time above, or the release time when it is unknown. Never use a time of day that contradicts both.
+- Open with a short greeting for the part of day in parentheses above ("Good morning"), from the expected listening time, or the release time when it is unknown. Any other time-of-day word ("this afternoon", "tonight") follows the same time. Never use a time of day that contradicts both.
 - The reflective grounding must contain a real continuity anchor drawn from reflection history when any exists.
 - Set calendar_today to an empty string unless today's calendar is provided above.
 - Do not create a weather segment.
 - If weather is relevant, treat it only as a short "Outside context" micro-cue near the opening.
-- Weather is a forecast made at release time. Speak it as likelihood ("likely later today", "a good chance of"), never as present fact: never say it is snowing, raining or sunny now, and never describe what is falling outside. Name only the conditions in the orientation cue; never add rain, snow or storms it does not name.
+- Weather is a forecast made at release time. Speak it as likelihood ("likely later today", "a good chance of"), never as present fact: never say it is snowing, raining or sunny now, and never describe what is falling outside. Name only the conditions in the orientation cue; never add rain, snow or storms it does not name. Never label the day's weather as a type (no "mixed weather day").
 - Do not weave weather into practical_briefing, reflective_grounding, or meditative_close.
 - Keep meditative_close concise; it is the seed of a future optional meditative-only feed.
 - If there is too little specific material, be sparse rather than repetitive.

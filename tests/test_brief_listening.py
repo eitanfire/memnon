@@ -105,9 +105,11 @@ class BriefListeningPromptTests(unittest.TestCase):
 
     def test_greeting_context_falls_back_to_release_time(self):
         prompt = self._prompt()
-        self.assertIn("Release time: Saturday at 4:11 AM (night)", prompt)
+        # 4:11 AM is morning: "night" made the model drop the greeting.
+        self.assertIn("Release time: Saturday at 4:11 AM (morning)", prompt)
         self.assertIn("Expected listening time: unknown", prompt)
-        self.assertIn("use the expected listening time above, or the release time when it is unknown", prompt)
+        self.assertIn('Open with a short greeting for the part of day in parentheses above ("Good morning")', prompt)
+        self.assertIn("or the release time when it is unknown", prompt)
 
     def test_greeting_context_uses_learned_listening_time(self):
         prompt = self._prompt(listening_estimate={"known": True, "minute_of_day": 7 * 60 + 30, "days_observed": 5})
@@ -122,6 +124,17 @@ class BriefListeningPromptTests(unittest.TestCase):
         self.assertIn("70% precipitation risk", prompt)
         self.assertIn("This is a forecast made at release time, not an observation.", prompt)
         self.assertIn("never as present fact", prompt)
+
+    def test_mixed_day_type_is_not_given_to_the_model(self):
+        prompt = self._prompt(weather_context={
+            "day_type": "mixed", "temperature_summary": "High 38F, low 22F",
+            "precipitation_summary": "34% precipitation risk, 0.4 mm expected",
+            "orientation_cue": "A colder day may make the morning start feel slower and more effortful.",
+            "should_surface": True,
+        })
+        self.assertNotIn("Day type: mixed", prompt)
+        self.assertIn("A colder day may make the morning start", prompt)
+        self.assertIn('no "mixed weather day"', prompt)
 
     def test_calendar_events_carry_weekday_time_of_day_and_nature_rule(self):
         event = {"title": "St Vrain Cidery", "start": "2026-11-28T16:00:00-07:00",
