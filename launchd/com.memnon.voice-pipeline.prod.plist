@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Production voice pipeline. Rendered by scripts/prod-update.sh.
+  Code runs from the prod worktree (__PROD_ROOT__, detached at origin/main);
+  config and runtime data stay where they are (__CONFIG_PATH__, __RUNTIME_DIR__).
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.memnon.voice-pipeline</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>__PROD_ROOT__/.venv/bin/python</string>
+    <string>__PROD_ROOT__/src/voice_pipeline.py</string>
+    <string>watch</string>
+    <string>--config</string>
+    <string>__CONFIG_PATH__</string>
+    <string>--once</string>
+  </array>
+
+  <key>WorkingDirectory</key>
+  <string>__PROD_ROOT__</string>
+
+  <key>RunAtLoad</key>
+  <true/>
+
+  <key>StartInterval</key>
+  <integer>60</integer>
+
+  <key>StandardOutPath</key>
+  <string>__RUNTIME_DIR__/launchd.stdout.log</string>
+
+  <key>StandardErrorPath</key>
+  <string>__RUNTIME_DIR__/launchd.stderr.log</string>
+</dict>
+</plist>
