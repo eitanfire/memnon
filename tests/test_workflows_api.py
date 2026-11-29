@@ -536,7 +536,10 @@ class WorkflowApiTests(unittest.TestCase):
         )
 
         self.assertEqual(response.status_code, 413)
-        self.assertEqual(response.get_json(), {"error": "audio file is too large for inline capture"})
+        self.assertEqual(
+            response.get_json(),
+            {"error": "audio file is too large for inline capture", "max_bytes": 5 * 1024 * 1024},
+        )
         self.assertEqual(transcribe_calls, [])
 
     def test_fetch_missing_capture_returns_not_found(self):

@@ -98,11 +98,13 @@ def build_daily_feed_continuity_note(
     history_source_text = " | ".join(part for part in history_parts if part)
 
     created_at = _normalize_text(capture_record.get("created_at"))
-    return {
+    recorded_at = _normalize_text(capture_record.get("recorded_at"))
+    note = {
         "title": title,
         "summary": summary[:300],
         "insight": insight[:240],
-        "date": _format_note_date(created_at),
+        # An offline capture uploaded later is dated when it was recorded.
+        "date": _format_note_date(recorded_at or created_at),
         "created_at": created_at,
         "themes": themes[:8],
         "history_source_text": history_source_text[:1200],
@@ -117,6 +119,9 @@ def build_daily_feed_continuity_note(
             source_event.get("input_type") or capture_record.get("input_type")
         ) or "text",
     }
+    if recorded_at:
+        note["recorded_at"] = recorded_at
+    return note
 
 
 def write_firestore_continuity_note(
