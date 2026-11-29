@@ -1,0 +1,14 @@
+# Production voice pipeline (scripts/prod-update.sh installs this into ~/Sites/memnon-prod/.venv).
+# requirements.txt plus the optional extras the configured lanes use at runtime.
+-r requirements.txt
+
+# reflect / good-morning audio
+edge-tts>=6.0.0
+
+# context pack upload to Firestore (application-default credentials)
+google-auth>=2.0.0
+requests>=2.31.0
+
+# Google Drive capture (src/drive_poller.py)
+google-api-python-client>=2.0.0
+google-auth-oauthlib>=1.0.0
