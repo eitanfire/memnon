@@ -110,7 +110,7 @@ thing is going to bite us if we deploy Friday without fixing it...
 ## Prerequisites
 
 - **macOS** with iCloud Drive enabled
-- **Python 3.11+** — `python3 --version`
+- **Python 3.11+** — `python3 --version` (development is pinned to 3.12; see [Python Versions](#python-versions))
 - **Homebrew** — [brew.sh](https://brew.sh)
 - **ffmpeg** — `brew install ffmpeg`
 - **whisper.cpp** — `brew install whisper-cpp && whisper-cpp --download-model base.en`
@@ -161,6 +161,38 @@ Then open:
 
 ```text
 http://127.0.0.1:8000/workflows
+```
+
+---
+
+## Python Versions
+
+Two virtualenvs, two pinned versions:
+
+| venv | Python | Pinned in | Used by |
+| --- | --- | --- | --- |
+| `.venv` | 3.12 | `.python-version` | local voice pipeline, LaunchAgent, scripts, CI gates |
+| `functions/venv` | 3.13 | `functions/.python-version` | Cloud Functions (`python313` in `firebase.json`), `firebase deploy`, the test suite |
+
+`firebase deploy` builds from `functions/venv`, so it must match the Functions runtime; change
+both together if the runtime moves.
+
+Rebuild `.venv` (e.g. after Homebrew removes the Python it pointed at):
+
+```bash
+rm -rf .venv
+/opt/homebrew/opt/python@3.12/bin/python3.12 -m venv .venv
+.venv/bin/pip install -r requirements.txt   # plus any optional extras listed there that you use
+```
+
+Rebuild `functions/venv` (any CPython 3.13 works; `uv` shown):
+
+```bash
+uv python install 3.13
+rm -rf functions/venv
+"$(uv python find 3.13)" -m venv functions/venv
+functions/venv/bin/pip install -r functions/requirements.txt pytest
+functions/venv/bin/python -m pytest -q tests
 ```
 
 ---
@@ -291,7 +323,7 @@ The background agent needs permission to reach iCloud Drive:
 
 **System Settings → Privacy & Security → Full Disk Access → Add your Python binary**
 
-The exact path is printed by `setup.sh`. It will look like `/opt/homebrew/bin/python3.13`.
+The exact path is printed by `setup.sh`. It will look like `/opt/homebrew/bin/python3.12`.
 
 > This is required because macOS TCC blocks background processes from accessing iCloud Drive without explicit permission.
 
