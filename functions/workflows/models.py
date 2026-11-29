@@ -84,6 +84,9 @@ class WorkflowCaptureRecord:
     feedback_note: str | None = None
     feedback_updated_at: str | None = None
     generator: str = ""
+    # Client-reported recording time (ISO 8601 with offset) when it differs
+    # from the upload; None means created_at is the recording time.
+    recorded_at: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

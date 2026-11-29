@@ -71,6 +71,7 @@ from workflows.ai import (
     transcribe_audio_bytes,
 )
 from workflows.blueprint import create_workflows_blueprint
+from workflows.idempotency import FirestoreIdempotencyStore
 from workflows.continuity_bridge import (
     DAILY_FEED_NOTES_COLLECTION,
     write_firestore_continuity_note,
@@ -939,6 +940,14 @@ def _verify_capture_token(req) -> str | None:
         return None
 
 
+class _LazyIdempotencyStore:
+    """FirestoreIdempotencyStore bound to _get_db() on first use, so importing
+    main does not open a Firestore client."""
+
+    def __getattr__(self, name):
+        return getattr(FirestoreIdempotencyStore(_get_db()), name)
+
+
 flask_app.register_blueprint(
     create_workflows_blueprint(
         verify_token=_verify_firebase_token,
@@ -949,6 +958,7 @@ flask_app.register_blueprint(
         transcription_api_key_provider=load_openai_api_key,
         archive_voice_capture_audio=lambda **kwargs: _upload_workflow_voice_audio(**kwargs),
         download_voice_capture_audio=lambda storage_path: _download_workflow_voice_audio(storage_path),
+        idempotency_store=_LazyIdempotencyStore(),
     ),
     url_prefix="/workflows",
 )

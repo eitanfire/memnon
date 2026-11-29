@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 import hashlib
 import inspect
 import secrets
@@ -2367,7 +2367,11 @@ class WorkflowService:
         input_type: str = "text",
         source_metadata: dict[str, object] | None = None,
         include_teaching_context: bool | None = None,
+        recorded_at: str | None = None,
     ):
+        """recorded_at: when the client recorded the capture (validated ISO 8601
+        with offset), for uploads that arrive later than they were made. The
+        result's date follows it; created_at stays the upload time."""
         capture_id = capture_id or f"cap-{secrets.token_hex(6)}"
         now = self.now_provider()
         profile = self.repository.load_user_profile(uid)
@@ -2383,10 +2387,12 @@ class WorkflowService:
                 value = source_metadata.get(key)
                 if value not in (None, ""):
                     source_event[key] = value
+        if recorded_at:
+            source_event["recorded_at"] = recorded_at
         source_event["profile_snapshot"] = profile
 
         decision, voice_quality, primary_artifact, saved_note_artifact, result = self._build_capture_result(
-            source_text, context_hint, input_type, profile, source_event, capture_id, now
+            source_text, context_hint, input_type, profile, source_event, capture_id, recorded_at or now
         )
 
         record = WorkflowCaptureRecord(
@@ -2406,6 +2412,7 @@ class WorkflowService:
             updated_at=now,
             threading={},
             generator=self.generator_label,
+            recorded_at=recorded_at,
         )
         record.event_manifest["contextual_suggestions"] = evaluate_contextual_suggestions(record.to_dict())
         suggestion = self.suggest_context_for_capture(uid, record.to_dict())
@@ -2484,6 +2491,12 @@ class WorkflowService:
         ]
 
     def _capture_sort_key(self, record: dict) -> str:
+        recorded_at = record.get("recorded_at")
+        if recorded_at:
+            try:
+                return datetime.fromisoformat(str(recorded_at)).astimezone(timezone.utc).isoformat()
+            except ValueError:
+                pass
         created_at = record.get("created_at")
         if isinstance(created_at, datetime):
             return created_at.isoformat()
@@ -2503,7 +2516,9 @@ class WorkflowService:
         source_event = record.get("source_event") or {}
         metadata_line = artifact.get("metadata_line") or ""
         if source_event.get("input_type") == "file":
-            metadata_line = _build_compact_file_metadata_line(source_event, str(record.get("created_at") or ""))
+            metadata_line = _build_compact_file_metadata_line(
+                source_event, str(record.get("recorded_at") or record.get("created_at") or "")
+            )
 
         content_hash = _duplicate_content_hash(str(source_event.get("source_text") or ""))
         filename_key = _duplicate_filename_key(source_event)
@@ -2525,11 +2540,12 @@ class WorkflowService:
             "title": artifact.get("title") or "Saved note",
             "summary": summary_text,
             "thread_title": thread_title,
-            "date": _capture_summary_date(record.get("created_at")),
+            "date": _capture_summary_date(record.get("recorded_at") or record.get("created_at")),
             "metadata_line": metadata_line,
             "status": artifact.get("status") or "",
             "route_kind": result.get("route_kind") or "",
             "created_at": record.get("created_at"),
+            "recorded_at": record.get("recorded_at"),
             "next_route": f"/today/result/{capture_id}",
             "feedback_choice": record.get("feedback_choice") or "",
             "feedback_note": record.get("feedback_note") or "",
