@@ -1050,9 +1050,15 @@ class DailyFeedSliceTests(unittest.TestCase):
             FakeWorkflowRecord(capture_id="cap-voice", input_type="voice", title="Saved voice result")
         )
 
+        # The route also reads the OpenAI key and archives the audio to Firebase
+        # Storage. Patch both: without OPENAI_API_KEY in the environment (CI, a
+        # bare shell) the route returned 500, and with credentials present the
+        # archive step tried a real upload to the production bucket.
         with (
             patch.object(self.main, "_verify_firebase_token", return_value="user123"),
             patch.object(self.main, "_workflow_service", return_value=fake_service),
+            patch.object(self.main, "load_openai_api_key", return_value="test-key"),
+            patch.object(self.main, "_maybe_archive_workflow_voice_audio", return_value=None),
             patch.object(
                 self.main,
                 "transcribe_audio_bytes",
