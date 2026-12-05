@@ -9,7 +9,7 @@ processed: {{processed_at}}
 source_audio_name: {{source_audio_name}}
 source_audio_path: {{source_audio_path}}
 transcript_backend: {{transcript_backend}}
-ai_backend: {{ai_backend}}
+ai_backend: {{ai_backend}}{{speaker_frontmatter}}
 suggested_tags:
 {{suggested_tags_yaml}}
 ---

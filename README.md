@@ -415,6 +415,10 @@ After install, the relevant paths are:
 
 The repo's `src/transcribe.sh` is a thin wrapper that calls `whisper-cli`. Think of whisper.cpp the same way you think of `ffmpeg` — a system tool the pipeline depends on, not something vendored into the repo.
 
+### Who said what (optional)
+
+Speaker diarization labels multi-speaker recordings (`Eitan: ...` / `Speaker 1: ...`) and switches transcription to whisper large-v3-turbo with base.en as the fallback. It is off by default. When on, audio is sent to a private Hugging Face Space for diarization. Setup, cost and the enrollment step: [docs/diarization.md](docs/diarization.md).
+
 ---
 
 ## Privacy FAQ
