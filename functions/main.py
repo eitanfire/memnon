@@ -4673,7 +4673,7 @@ def upload_audio():
         return jsonify({"error": "audio file is empty"}), 400
 
     api_key = load_openai_api_key()
-    if not api_key:
+    if not ai_chat.any_provider_configured({"openai": api_key}):
         return jsonify({"error": "server misconfigured"}), 500
 
     include_teaching_context = _coerce_bool(request.form.get("include_teaching_context"), True)
