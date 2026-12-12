@@ -11,6 +11,13 @@ on:
       - scripts/audit_label_collisions.py
       - functions/workflows/service.py
       - tests/test_workflows_service.py
+  pull_request:
+    paths:
+      - scripts/wave1_batch_upload.py
+      - scripts/catchup_upload_all_transcripts.py
+      - scripts/audit_label_collisions.py
+      - functions/workflows/service.py
+      - tests/test_workflows_service.py
 
 jobs:
   verify-gate-plumbing:

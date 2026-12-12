@@ -97,7 +97,10 @@ class WorkflowsStaticServerTests(unittest.TestCase):
             text=True,
         )
         try:
-            deadline = time.time() + 5
+            # 5 s was tight for a cold interpreter start on a loaded machine and is
+            # the most likely source of the unexplained 1-in-9 failure seen on #28
+            # (not reproduced since); the loop returns as soon as the server answers.
+            deadline = time.time() + 20
             while time.time() < deadline:
                 if process.poll() is not None:
                     stdout, stderr = process.communicate(timeout=1)
