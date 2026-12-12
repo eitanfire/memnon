@@ -37,6 +37,11 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+try:
+    import ai_chat
+except ImportError:  # imported as src.<module>
+    from src import ai_chat
+
 DEFAULT_INCLUDE = ["therapy_index", "therapy_sessions", "action_items", "recent_notes", "people_household"]
 DEFAULTS: Dict[str, Any] = {
     "enabled": False,
@@ -320,21 +325,26 @@ Notes:
 """
 
 
+def _ai_keys(ai: Dict[str, Any]) -> Dict[str, str]:
+    from voice_pipeline import ai_keys  # deferred: voice_pipeline imports this module lazily too
+
+    return ai_keys(ai)
+
+
 def derive_people(source_text: str, ai: Dict[str, Any], post: Callable[[str, dict, dict], dict], model: str = "") -> List[str]:
     if not source_text.strip():
         return []
-    payload = {
-        "model": model or ai.get("model") or "gpt-4o-mini",
-        "temperature": 0,
-        "response_format": {"type": "json_object"},
-        "messages": [{"role": "user", "content": PEOPLE_PROMPT.format(sources=source_text)}],
-    }
-    response = post(
-        "https://api.openai.com/v1/chat/completions",
-        payload,
-        {"Authorization": f"Bearer {ai.get('api_key', '')}"},
+    result = ai_chat.chat(
+        [{"role": "user", "content": PEOPLE_PROMPT.format(sources=source_text)}],
+        json_mode=True,
+        temperature=0,
+        purpose="context_pack_people",
+        keys=_ai_keys(ai),
+        models={"openai": model or ai.get("model") or "gpt-4o-mini", "huggingface": ai.get("hf_model", "")},
+        providers=ai.get("providers"),
+        post=post,
     )
-    content = response["choices"][0]["message"]["content"]
+    content = result.text
     people = json.loads(content).get("people") or []
     lines = []
     for person in people[:12]:

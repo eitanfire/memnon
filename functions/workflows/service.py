@@ -2277,6 +2277,9 @@ class WorkflowService:
                 copy_text=build_copy_text(title, sections, summary=summary),
                 secondary_actions=["Edit", "Regenerate"],
             ).to_dict()
+            if generated.get("_ai_backend"):
+                primary_artifact["ai_backend"] = generated["_ai_backend"]
+                primary_artifact["model"] = generated.get("_model", "")
         else:
             saved_title = derive_specific_title(source_text, context_hint, "", suffix="note")
             saved_excerpt = (
