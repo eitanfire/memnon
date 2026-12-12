@@ -15,162 +15,177 @@
   <div class="container" style="max-width:680px;">
     <div style="margin-bottom:32px;">
       <h1>Privacy Policy</h1>
-      <p class="muted">Last updated: June 20, 2026</p>
+      <p class="muted">Last updated: December 12, 2026</p>
     </div>
 
     <div class="card">
       <h2>What Memnon does</h2>
       <p>
-        Memnon is a voice-memo processing service for teachers. You record audio —
-        in the browser, via the iOS share sheet, or by uploading a file — and Memnon
-        transcribes it, processes it using AI shaped by your chosen pedagogical and
-        reflective preferences, and saves a structured note to your Google Drive.
-        All your notes stay in your own Google Drive account.
+        Memnon is a reflection service for teachers. You capture a voice memo or some
+        text, Memnon transcribes and processes it with AI shaped by your teaching and
+        reflection settings, and the results appear in your private Memnon account.
+        Memnon can also produce a daily audio brief from your recent reflections and,
+        if you connect them, your Google Tasks and Calendar.
+      </p>
+      <p style="margin-top:12px;">
+        Your notes and results are stored in your Memnon account, not in your Google
+        Drive. Memnon uses Google Drive only for the limited purposes described below.
       </p>
     </div>
 
     <div class="card">
-      <h2>What data we collect</h2>
+      <h2>What we store</h2>
       <p style="margin-bottom:12px;">
-        To provide the service, Memnon collects and stores the following:
+        Memnon stores the following in Google Firebase (Authentication, Firestore and
+        Cloud Storage):
       </p>
-      <ul style="padding-left:20px; color:#444; line-height:2;">
-        <li>Your name and email address (from Google sign-in)</li>
-        <li>Your Google Drive OAuth tokens (to write notes to your Drive)</li>
-        <li>Your professional lane settings: subjects, grade levels, school name,
-            school state, and inferred academic standards</li>
-        <li>Your reflect lane settings: chosen voices and philosophical traditions</li>
-        <li>Your privacy preference for whether anonymized reflection metadata may be used to improve Memnon</li>
-        <li>The ID of your <strong>memnon-notes</strong> Drive folder</li>
-        <li>Metadata about recent notes (title, date, summary, attribution) for
-            display in the app — stored in Firebase</li>
+      <ul style="padding-left:20px; color:#444; line-height:1.8;">
+        <li>Your name, email address and profile details from Google sign-in.</li>
+        <li>Your Google access tokens, so Memnon can use the Google features you have
+            granted.</li>
+        <li>Your settings: subjects, grade levels, school, inferred academic standards,
+            reflection voices and traditions, your product-research choice, and any
+            location you enter for the daily brief's weather.</li>
+        <li><strong>Your captures.</strong> Each capture is stored with its full text:
+            what you typed or uploaded, or the transcript of your voice memo. Memnon
+            also stores a short preview of it, the themes it detected, and the notes,
+            action items and other results it generated.</li>
+        <li><strong>Voice audio.</strong> Memnon tries to save the original audio of
+            each voice capture in Cloud Storage alongside the capture. If that upload
+            fails, the capture is kept without its audio.</li>
+        <li><strong>Daily brief audio.</strong> The audio of your daily brief and other
+            episodes in your private feed is stored in Cloud Storage.</li>
+        <li><strong>Follow-up replies.</strong> If you reply to a reflection in the app,
+            Memnon stores a short AI-written summary of the reply, not the reply text
+            itself.</li>
+        <li>Usage events, such as when you play a reflection, and feedback you give on
+            results.</li>
+      </ul>
+    </div>
+
+    <div class="card">
+      <h2>How your content is processed</h2>
+      <p style="margin-bottom:12px;">
+        Your content travels over HTTPS to Memnon's server, which sends it to AI providers
+        to do the work:
+      </p>
+      <ul style="padding-left:20px; color:#444; line-height:1.8;">
+        <li><strong>OpenAI</strong> transcribes voice audio and generates notes,
+            reflections and daily briefs. Memnon sends the audio, transcript or text, and
+            for a daily brief your recent reflections, tasks, calendar events and
+            weather.</li>
+        <li><strong>Hugging Face Inference Providers</strong> is the backup. When OpenAI
+            cannot answer, the same audio or text goes through Hugging Face to DeepInfra,
+            which runs the transcription and text models. Hugging Face may also be used
+            to compute embeddings (numeric representations of text) for your notes.</li>
+        <li><strong>Microsoft Edge text-to-speech</strong> (through edge-tts) turns the
+            daily brief script into audio, so the script text is sent to Microsoft's
+            speech service.</li>
       </ul>
       <p style="margin-top:12px;">
-        We do <strong>not</strong> store your raw audio recordings. Audio is received,
-        transcribed in memory, and discarded after processing. Raw transcripts are
-        used only to generate your reflection and are not retained in Memnon's
-        server-side storage or written verbatim into the notes Memnon saves for you.
-      </p>
-    </div>
-
-    <div class="card">
-      <h2>How we use Google Drive access</h2>
-      <p style="margin-bottom:12px;">
-        Memnon requests the <strong>drive.file</strong> scope, which limits access
-        to files and folders that Memnon itself creates. Specifically, Memnon uses
-        this access to:
-      </p>
-      <ul style="padding-left:20px; color:#444; line-height:2;">
-        <li>Create a <strong>memnon-notes</strong> folder in your Google Drive</li>
-        <li>Save structured Markdown notes to that folder after processing your recordings</li>
-      </ul>
-      <p style="margin-top:12px;">
-        Memnon does <strong>not</strong> read, modify, or access any other files or
-        folders in your Drive. It cannot see files you created or any other app created.
+        Content sent to these providers is handled under their own terms and policies,
+        not this one, and Memnon cannot promise what they keep. See
+        <a href="https://developers.openai.com/api/docs/guides/your-data" target="_blank" rel="noopener" style="color:#2563eb;">OpenAI's API data controls</a>,
+        <a href="https://huggingface.co/docs/inference-providers/en/security" target="_blank" rel="noopener" style="color:#2563eb;">Hugging Face Inference Providers security</a>
+        and <a href="https://deepinfra.com/privacy" target="_blank" rel="noopener" style="color:#2563eb;">DeepInfra's privacy policy</a>.
       </p>
       <p style="margin-top:12px;">
-        Notes Memnon creates in Drive contain the generated reflection, action items,
-        and selected source attributions, but not the full raw transcript. If you add
-        a follow-up reply in the app, Memnon stores only a short paraphrased summary
-        for continuity instead of the verbatim reply text.
-      </p>
-    </div>
-
-    <div class="card">
-      <h2>Product research and autonomy</h2>
-      <p>
-        Memnon is designed so your reflections primarily serve you, not a founder dashboard.
-        In setup, you can choose whether to contribute <strong>anonymized product signals</strong>.
-        When this setting is off, your reflections are used only to generate your own return and
-        are excluded from reflection-derived founder research views.
-      </p>
-      <p style="margin-top:12px;">
-        When this setting is on, Memnon may use high-level metadata in aggregate
-        (for example: reflection style usage, teaching-context on/off, selected voices count,
-        and other non-verbatim activity signals). Founder research views do not display your
-        reflection text verbatim as product research evidence.
-      </p>
-    </div>
-
-    <div class="card">
-      <h2>Audio processing</h2>
-      <p style="margin-bottom:12px;">
-        When you record or upload audio, it is sent over HTTPS to Memnon's server,
-        transcribed using OpenAI Whisper, and summarized using OpenAI GPT-4o-mini.
-        The audio is not retained after processing completes, and the server does not
-        keep a verbatim copy of your transcript.
-      </p>
-      <p>
         Memnon is designed for professional and personal reflection. Please do not
-        record audio containing sensitive personal information about others (student
-        names, health records, financial details) unless you are authorised to
-        process such information.
+        include student names or other sensitive information about other people
+        (health, family or financial details) unless you have permission to share it.
+      </p>
+      <p style="margin-top:12px;">
+        Memnon's code is also published as an open-source local pipeline. If you run it
+        on your own computer, audio is transcribed there with whisper.cpp, and the
+        transcript text may still be sent to OpenAI or Hugging Face, depending on how
+        you configure it.
       </p>
     </div>
 
     <div class="card">
-      <h2>Third-party services</h2>
+      <h2>How we use your Google account</h2>
       <p style="margin-bottom:12px;">
-        Memnon uses the following third-party services:
+        Sign-in uses your Google account through Firebase Authentication. Memnon asks for
+        these Google permissions:
       </p>
-      <ul style="padding-left:20px; color:#444; line-height:2;">
-        <li><strong>OpenAI Whisper</strong> — transcribes your audio. Subject to
-            <a href="https://openai.com/policies/privacy-policy" target="_blank" style="color:#2563eb;">OpenAI's Privacy Policy</a>.</li>
-        <li><strong>OpenAI GPT-4o-mini</strong> — generates summaries, insights,
-            and action items from your transcript.</li>
-        <li><strong>Google Firebase</strong> — provides authentication and stores
-            your account settings and note metadata.</li>
-        <li><strong>Google Drive API</strong> — writes notes to your Drive on
-            your behalf, using the drive.file scope.</li>
-        <li><strong>NCES ArcGIS API</strong> — used during setup to search for
-            your school by name. No personal data is sent; only your school name
-            search query.</li>
+      <ul style="padding-left:20px; color:#444; line-height:1.8;">
+        <li><strong>Google Drive (drive.file).</strong> Requested at sign-in. Memnon uses
+            it to set up its own Drive folders, to save an image you upload for your
+            dashboard, and to show recent Drive images Memnon can access so you can
+            pick one. Google limits this permission to files Memnon created or that you
+            open or share with Memnon. Your notes are not written to Drive.</li>
+        <li><strong>Google Tasks (read-only)</strong> and <strong>Google Calendar
+            (read-only)</strong>. Optional, only if you connect them. Memnon reads your
+            open tasks and today's events from the calendars you show to build your daily
+            brief. It does not change them.</li>
       </ul>
+      <p style="margin-top:12px;">
+        You can revoke these permissions at any time at
+        <a href="https://myaccount.google.com/permissions" target="_blank" rel="noopener" style="color:#2563eb;">Google Account Permissions</a>.
+        That stops Memnon's further access to Drive, Tasks and Calendar. It does not
+        delete the data Memnon has already stored. To delete that, see below.
+      </p>
+    </div>
+
+    <div class="card">
+      <h2>Other services</h2>
+      <ul style="padding-left:20px; color:#444; line-height:1.8;">
+        <li><strong>Google Firebase</strong> provides sign-in and stores your account and
+            content. See <a href="https://firebase.google.com/support/privacy" target="_blank" rel="noopener" style="color:#2563eb;">Privacy and Security in Firebase</a>.</li>
+        <li><strong>NCES school search.</strong> During setup, the school name you type is
+            sent from your browser to the U.S. National Center for Education Statistics to
+            find your school.</li>
+        <li><strong>Weather.</strong> If you enter a location for the daily brief, it is
+            sent to the U.S. Census Bureau geocoder and Open-Meteo to find its weather.</li>
+      </ul>
+    </div>
+
+    <div class="card">
+      <h2>Product research</h2>
+      <p>
+        In setup you choose whether to contribute <strong>anonymized product signals</strong>.
+        When it is on, Memnon may use high-level metadata from your reflections in
+        aggregate, such as reflection style, whether teaching context was used, and how
+        many voices were selected. When it is off, your reflections are left out of those
+        reflection-derived research views.
+      </p>
+      <p style="margin-top:12px;">
+        In either case, Memnon's founder research views count account activity (for
+        example, how many captures and plays) under anonymous labels, and do not show your
+        reflection text. Memnon's operator can technically access stored data to run,
+        fix and support the service.
+      </p>
     </div>
 
     <div class="card">
       <h2>Wisdom sources</h2>
       <p>
-        Memnon includes a curated library of passages from philosophical, spiritual,
-        and literary traditions. These passages are used to ground your reflective
-        notes. No personal data is associated with which passages are selected.
-        Aggregate usage counts (which voices are used most often) are stored in your
-        user profile to support future features.
+        Memnon includes a curated library of passages from philosophical, spiritual and
+        literary traditions, used to ground your reflections. Counts of which voices you
+        use are stored in your profile.
       </p>
     </div>
 
     <div class="card">
-      <h2>Data retention and deletion</h2>
+      <h2>Keeping and deleting your data</h2>
       <p>
-        Your account data (name, email, settings, Drive tokens, and note metadata)
-        is stored in Firebase Firestore for as long as your account is active.
+        Your account data and content are kept in Firebase while your account is active.
         To delete your account and all associated data, email
         <a href="mailto:eitanfire@gmail.com" style="color:#2563eb;">eitanfire@gmail.com</a>.
         We will remove your data within 30 days of your request.
       </p>
       <p style="margin-top:12px;">
-        Notes saved to your Google Drive are yours — Memnon does not delete them
-        and they remain entirely under your control.
-      </p>
-    </div>
-
-    <div class="card">
-      <h2>Revoking access</h2>
-      <p>
-        You can revoke Memnon's access to your Google account at any time by visiting
-        <a href="https://myaccount.google.com/permissions" target="_blank" style="color:#2563eb;">
-          Google Account Permissions
-        </a>
-        and removing Memnon. This immediately stops any further access to your Drive.
+        Images or folders Memnon created in your Google Drive stay under your control,
+        and Memnon does not delete them.
       </p>
     </div>
 
     <div class="card">
       <h2>Security</h2>
       <p>
-        Drive access tokens are stored encrypted in Firebase Firestore and are used
-        only server-side to write notes. Tokens are never exposed to the browser
-        beyond the initial sign-in flow. All data is transmitted over HTTPS.
+        Data travels over HTTPS. Google access tokens are kept on Memnon's server and are
+        not sent to the browser after sign-in. Memnon's database rules let a signed-in
+        user read only their own account data.
       </p>
     </div>
 
