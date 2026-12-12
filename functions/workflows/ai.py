@@ -6,30 +6,26 @@ import os
 from pathlib import Path
 import urllib.request
 
+import ai_chat
+
 
 def _call_json_completion(prompt: str, api_key: str) -> dict:
-    payload = json.dumps({
-        "model": "gpt-4o-mini",
-        "messages": [
+    """Strict-JSON completion. api_key is the OpenAI key; Hugging Face takes
+    over when OpenAI can't answer. The answering provider and model ride
+    along as _ai_backend / _model."""
+    parsed, result = ai_chat.chat_json(
+        [
             {"role": "system", "content": "You return strict JSON only."},
             {"role": "user", "content": prompt},
         ],
-        "response_format": {"type": "json_object"},
-    }).encode("utf-8")
-
-    req = urllib.request.Request(
-        "https://api.openai.com/v1/chat/completions",
-        data=payload,
-        headers={
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-        },
-        method="POST",
+        purpose="workflow_note",
+        timeout=45,
+        keys={"openai": api_key},
     )
-    with urllib.request.urlopen(req, timeout=45) as response:
-        raw = json.loads(response.read().decode("utf-8"))
-    content = raw["choices"][0]["message"]["content"]
-    return json.loads(content)
+    if isinstance(parsed, dict):
+        parsed["_ai_backend"] = result.provider
+        parsed["_model"] = result.model
+    return parsed
 
 
 def generate_professional_note(

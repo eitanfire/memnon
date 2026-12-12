@@ -19,6 +19,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+try:
+    import ai_chat
+except ImportError:  # imported as src.<module>
+    from src import ai_chat
+
 _PROJECT_ROOT = str(Path(__file__).resolve().parent.parent)
 if _PROJECT_ROOT not in sys.path:
     sys.path.insert(0, _PROJECT_ROOT)
@@ -474,6 +479,66 @@ def parse_json_object(raw_text: str) -> Dict[str, Any]:
         return json.loads(match.group(0))
 
 
+_KEYCHAIN_CACHE: Dict[str, str] = {}
+
+
+def keychain_secret(service: str) -> str:
+    """A macOS Keychain generic password, or "" when absent or off-Mac."""
+    if not service or sys.platform != "darwin" or os.environ.get("MEMNON_NO_KEYCHAIN"):
+        return ""
+    if service not in _KEYCHAIN_CACHE:
+        try:
+            completed = subprocess.run(
+                ["security", "find-generic-password", "-s", service, "-w"],
+                capture_output=True, text=True, timeout=5, check=False,
+            )
+            _KEYCHAIN_CACHE[service] = completed.stdout.strip() if completed.returncode == 0 else ""
+        except (OSError, subprocess.SubprocessError):
+            _KEYCHAIN_CACHE[service] = ""
+    return _KEYCHAIN_CACHE[service]
+
+
+def ai_keys(ai: Dict[str, Any]) -> Dict[str, str]:
+    return {
+        "openai": ai.get("api_key") or os.environ.get("OPENAI_API_KEY", ""),
+        "huggingface": (
+            ai.get("hf_api_key")
+            or os.environ.get("HUGGING_FACE_API_KEY", "")
+            or os.environ.get("HF_TOKEN", "")
+            or keychain_secret(ai.get("hf_keychain_item", "huggingface-token"))
+        ),
+    }
+
+
+def ai_chat_json(
+    ai: Dict[str, Any],
+    prompt: str,
+    *,
+    temperature: float,
+    purpose: str,
+    timeout: float = 60,
+    model: str = "",
+) -> tuple[Dict[str, Any], "ai_chat.ChatResult"]:
+    """One JSON-mode call with provider fallback; one retry on unparseable JSON."""
+    kwargs = dict(
+        json_mode=True,
+        temperature=temperature,
+        purpose=purpose,
+        timeout=timeout,
+        keys=ai_keys(ai),
+        models={"openai": model or ai.get("model", "gpt-4o-mini"), "huggingface": ai.get("hf_model", "")},
+        providers=ai.get("providers"),
+    )
+    messages = [{"role": "user", "content": prompt}]
+    result = ai_chat.chat(messages, **kwargs)
+    try:
+        return parse_json_object(result.text), result
+    except (json.JSONDecodeError, ValueError):
+        print(f"[ai_chat] {purpose}: unparseable JSON from {result.provider}; retrying once")
+    result = ai_chat.chat(messages, **kwargs)
+    return parse_json_object(result.text), result
+
+
 def command_exists(name: str) -> bool:
     return shutil.which(name) is not None
 
@@ -760,46 +825,26 @@ def run_ai_ollama_http(config: Dict[str, Any], transcript: str, workflow: str = 
 
 
 def run_ai_openai_http(config: Dict[str, Any], transcript: str, workflow: str = "default") -> Dict[str, Any]:
+    """The note step: OpenAI first, Hugging Face when OpenAI can't answer.
+    Raises ai_chat.AllProvidersFailed when neither can, so the audio stays
+    in raw/ for a later retry."""
     ai = config["ai"]
     preferred_tags = collect_preferred_tags(config)
-    api_key = ai.get("api_key") or os.environ.get("OPENAI_API_KEY", "")
-    if not api_key:
+    keys = ai_keys(ai)
+    if not any(keys.values()):
         raise RuntimeError(
-            "OpenAI API key not set. Add 'api_key' to config.json or set the OPENAI_API_KEY environment variable."
+            "No AI key set. Add 'api_key' to config.json, set OPENAI_API_KEY, "
+            "or store a Hugging Face token in the Keychain item 'huggingface-token'."
         )
-
-    payload = {
-        "model": ai.get("model", "gpt-4o-mini"),
-        "messages": [
-            {"role": "user", "content": ai_prompt(transcript, int(ai.get("max_tags", 5)), preferred_tags, workflow, lane_ai_instruction(config, workflow), config)}
-        ],
-        "temperature": ai.get("temperature", 0.2),
-        "response_format": {"type": "json_object"},
-    }
-    encoded = json.dumps(payload).encode("utf-8")
-    request = urllib.request.Request(
-        "https://api.openai.com/v1/chat/completions",
-        data=encoded,
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {api_key}",
-        },
-        method="POST",
+    prompt = ai_prompt(transcript, int(ai.get("max_tags", 5)), preferred_tags, workflow, lane_ai_instruction(config, workflow), config)
+    parsed, result = ai_chat_json(
+        ai, prompt, temperature=ai.get("temperature", 0.2), purpose="note",
+        timeout=ai.get("timeout_seconds", 60),
     )
-
-    try:
-        with urllib.request.urlopen(request, timeout=ai.get("timeout_seconds", 60)) as response:
-            body = response.read().decode("utf-8")
-    except urllib.error.HTTPError as exc:
-        body = exc.read().decode("utf-8")
-        raise RuntimeError(f"OpenAI API error {exc.code}: {body}") from exc
-    except urllib.error.URLError as exc:
-        raise RuntimeError(f"Could not reach OpenAI API: {exc}") from exc
-
-    outer = json.loads(body)
-    content = outer["choices"][0]["message"]["content"]
-    parsed = parse_json_object(content)
-    return normalize_ai_payload(parsed)
+    payload = normalize_ai_payload(parsed)
+    payload["ai_backend"] = result.provider
+    payload["ai_model"] = result.model
+    return payload
 
 
 def run_ai_mock(config: Dict[str, Any], transcript: str) -> Dict[str, Any]:
@@ -896,7 +941,8 @@ def build_note_content(
         "source_audio_name": source_path.name,
         "source_audio_path": str(archived_audio_path),
         "transcript_backend": config["transcription"]["backend"],
-        "ai_backend": config["ai"]["backend"] if config["ai"].get("enabled", True) else "disabled",
+        "ai_backend": ai_payload.get("ai_backend") or (config["ai"]["backend"] if config["ai"].get("enabled", True) else "disabled"),
+        "ai_model": ai_payload.get("ai_model", ""),
         "summary": ai_payload.get("summary", "") or "_No AI summary generated._",
         "action_items": format_action_items(ai_payload.get("action_items", [])),
         "suggested_tags_list": format_bullet_tags(ai_payload.get("suggested_tags", [])),
@@ -1038,7 +1084,8 @@ def write_metadata(
         "gpt_packet_path": str(gpt_packet_path) if gpt_packet_path else None,
         "processed_at": iso_now(),
         "transcript_backend": config["transcription"]["backend"],
-        "ai_backend": config["ai"]["backend"] if config["ai"].get("enabled", True) else "disabled",
+        "ai_backend": ai_payload.get("ai_backend") or (config["ai"]["backend"] if config["ai"].get("enabled", True) else "disabled"),
+        "ai_model": ai_payload.get("ai_model", ""),
         "transcript_preview": transcript[:500],
         "transcript_characters": len(transcript),
         "summary": ai_payload.get("summary", ""),
@@ -1233,35 +1280,10 @@ def run_ai_coaching_analysis(
     backend = ai.get("backend", "ollama_http")
 
     if backend == "openai_http":
-        api_key = ai.get("api_key") or os.environ.get("OPENAI_API_KEY", "")
-        if not api_key:
-            raise RuntimeError("OpenAI API key not set for coaching analysis.")
-        payload = {
-            "model": ai.get("model", "gpt-4o-mini"),
-            "messages": [{"role": "user", "content": prompt}],
-            "temperature": 0.3,
-            "response_format": {"type": "json_object"},
-        }
-        encoded = json.dumps(payload).encode("utf-8")
-        request = urllib.request.Request(
-            "https://api.openai.com/v1/chat/completions",
-            data=encoded,
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {api_key}",
-            },
-            method="POST",
+        parsed, _ = ai_chat_json(
+            ai, prompt, temperature=0.3, purpose="coaching", timeout=ai.get("timeout_seconds", 60),
         )
-        try:
-            with urllib.request.urlopen(request, timeout=ai.get("timeout_seconds", 60)) as resp:
-                body = resp.read().decode("utf-8")
-        except urllib.error.URLError as exc:
-            raise RuntimeError(f"Could not reach OpenAI for coaching analysis: {exc}") from exc
-        outer = parse_json_object(body)
-        choices = outer.get("choices", [])
-        if not choices:
-            return {}
-        return parse_json_object(choices[0].get("message", {}).get("content", "{}"))
+        return parsed
 
     if backend == "ollama_http":
         payload = {
@@ -1433,30 +1455,11 @@ def run_ai_wisdom_synthesis(
     backend = ai.get("backend", "ollama_http")
 
     if backend == "openai_http":
-        api_key = ai.get("api_key") or os.environ.get("OPENAI_API_KEY", "")
-        if not api_key:
-            raise RuntimeError("OpenAI API key not set for wisdom synthesis.")
-        payload = {
-            "model": ai.get("model", "gpt-4o-mini"),
-            "messages": [{"role": "user", "content": prompt}],
-            "temperature": 0.5,  # slightly more creative than summarization
-            "response_format": {"type": "json_object"},
-        }
-        encoded = json.dumps(payload).encode("utf-8")
-        request = urllib.request.Request(
-            "https://api.openai.com/v1/chat/completions",
-            data=encoded,
-            headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
-            method="POST",
+        # slightly more creative than summarization
+        parsed, _ = ai_chat_json(
+            ai, prompt, temperature=0.5, purpose="wisdom", timeout=ai.get("timeout_seconds", 90),
         )
-        try:
-            with urllib.request.urlopen(request, timeout=ai.get("timeout_seconds", 90)) as resp:
-                body = resp.read().decode("utf-8")
-        except urllib.error.HTTPError as exc:
-            raise RuntimeError(f"OpenAI API error {exc.code}: {exc.read().decode()}") from exc
-        outer = json.loads(body)
-        content = outer["choices"][0]["message"]["content"]
-        return parse_json_object(content)
+        return parsed
 
     if backend == "ollama_http":
         payload = {
@@ -1907,25 +1910,10 @@ def run_ai_morning(
         return {}
 
     def _openai_call(prompt: str, temperature: float = 0.3) -> Dict[str, Any]:
-        api_key = ai.get("api_key") or os.environ.get("OPENAI_API_KEY", "")
-        payload = {
-            "model": ai.get("model", "gpt-4o-mini"),
-            "messages": [{"role": "user", "content": prompt}],
-            "temperature": temperature,
-            "response_format": {"type": "json_object"},
-        }
-        req = urllib.request.Request(
-            "https://api.openai.com/v1/chat/completions",
-            data=json.dumps(payload).encode("utf-8"),
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {api_key}",
-            },
-            method="POST",
+        parsed, _ = ai_chat_json(
+            ai, prompt, temperature=temperature, purpose="morning", timeout=ai.get("timeout_seconds", 60),
         )
-        with urllib.request.urlopen(req, timeout=ai.get("timeout_seconds", 60)) as resp:
-            outer = parse_json_object(resp.read().decode("utf-8"))
-        return parse_json_object(outer.get("choices", [{}])[0].get("message", {}).get("content", "{}"))
+        return parsed
 
     result: Dict[str, Any] = {
         "briefing_script": "",
@@ -2335,6 +2323,19 @@ def process_file(config: Dict[str, Any], source_path: Path, lane: str = "batch")
             gpt_packet_path=str(gpt_packet_path) if gpt_packet_path else None,
             error=None,
         )
+    except ai_chat.AllProvidersFailed as exc:
+        # Every AI provider is out (no credit, down, rate-limited). The audio
+        # is fine, so it stays in raw/ and process_pending retries it later.
+        return ProcessResult(
+            status="retry",
+            lane=lane,
+            source_path=str(source_path),
+            archived_audio_path=None,
+            note_path=None,
+            metadata_path=None,
+            gpt_packet_path=None,
+            error=str(exc),
+        )
     except Exception as exc:  # pylint: disable=broad-except
         error_text = str(exc)
         if source_path.exists():
@@ -2403,9 +2404,18 @@ def process_pending(config: Dict[str, Any]) -> List[ProcessResult]:
         existing = processed.get(key)
         if existing and existing.get("status") == "done":
             continue
+        if existing and existing.get("status") == "retry" and time.time() < float(existing.get("next_attempt_at", 0)):
+            continue
 
         result = process_file(config, candidate.path, lane=candidate.lane)
+        retry_fields: Dict[str, Any] = {}
+        if result.status == "retry":
+            attempts = int((existing or {}).get("attempts", 0)) + 1 if (existing or {}).get("status") == "retry" else 1
+            backoff = float(config["ai"].get("retry_backoff_seconds", 3600))
+            retry_fields = {"attempts": attempts, "next_attempt_at": time.time() + backoff}
+            print(f"[pipeline] AI unavailable for {candidate.path.name}; left in raw/, retry #{attempts} in {int(backoff)}s")
         processed[key] = {
+            **retry_fields,
             "status": result.status,
             "lane": result.lane,
             "source_path": result.source_path,

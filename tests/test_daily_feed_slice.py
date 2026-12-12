@@ -1059,6 +1059,7 @@ class DailyFeedSliceTests(unittest.TestCase):
                 return_value="Talked through the workshop plan. Action: tighten the opening before sharing it.",
             ),
             patch.object(self.main, "_log_usage_event"),
+            patch.dict(self.main.os.environ, {"OPENAI_API_KEY": "test-key"}, clear=False),
         ):
             response = client.post(
                 "/upload",

@@ -7,6 +7,8 @@ Two functions:
 
 Environment variables (set via Firebase Secret Manager):
   OPENAI_API_KEY          Your OpenAI key — used for Whisper + GPT-4o-mini
+  HUGGING_FACE_API_KEY    HF token (Inference Providers permission): embeddings, and the
+                          chat fallback when OpenAI can't answer (see ai_chat.py)
   GOOGLE_CLIENT_SECRETS   Contents of the OAuth client secrets JSON from Google Cloud Console
   FLASK_SECRET            Any random string for Flask session signing
 
@@ -50,6 +52,7 @@ from google_auth_oauthlib.flow import Flow
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaInMemoryUpload, MediaIoBaseDownload
 
+import ai_chat
 from audio_generation import synthesize_daily_brief_bytes, synthesize_reflection_bytes, synthesize_reflection_mp3
 from hf_inference import EMBEDDING_MODEL, EMBEDDING_PROVIDER, embed_text, embed_text_details, embedding_runtime_status
 import connector
@@ -3349,8 +3352,8 @@ def _build_daily_feed_episode(uid: str, user_data: dict, now_utc: datetime | Non
         return payload
 
     api_key = os.environ.get("OPENAI_API_KEY", "")
-    if not api_key:
-        raise RuntimeError("OPENAI_API_KEY not set")
+    if not ai_chat.any_provider_configured():
+        raise RuntimeError("No AI provider key set (OPENAI_API_KEY or HUGGING_FACE_API_KEY)")
 
     # A quiet stretch is not a reason to skip the day: tasks and the present-day
     # anchor still give the brief something real to say, and older reflections
@@ -3620,6 +3623,8 @@ def _build_daily_feed_episode(uid: str, user_data: dict, now_utc: datetime | Non
                 for p in guide_passages
             ],
             "script_text": script_text,
+            "ai_backend": _safe_string(result.get("_ai_backend", "deterministic")),
+            "model": _safe_string(result.get("_model")),
             "script_segments": {key: _safe_string(value) for key, value in (segments or {}).items() if _safe_string(value)},
             "audio_mix_meta": audio_mix_meta,
             "script_meta": {
@@ -3700,13 +3705,17 @@ def _build_daily_feed_episode(uid: str, user_data: dict, now_utc: datetime | Non
             capped_thread_keys=set(capped_threads),
             listening_estimate=listening_estimate,
         )
+        script_ai_meta: dict = {}
         result = _summarize(
             prompt,
             api_key,
             json_mode=True,
             timeout_seconds=120,
             max_output_tokens=2600 if (overview_tasks or calendar_events) else 2000,
+            meta=script_ai_meta,
         )
+        result["_ai_backend"] = script_ai_meta.get("ai_backend", "")
+        result["_model"] = script_ai_meta.get("model", "")
         segments = result.get("segments") if isinstance(result.get("segments"), dict) else {}
         original_opening = _safe_string(segments.get("opening"))
         weather_applied = False
@@ -3824,29 +3833,29 @@ def _summarize(
     json_mode: bool = False,
     timeout_seconds: int = 60,
     max_output_tokens: int | None = None,
+    meta: dict | None = None,
 ) -> dict:
-    body = {
-        "model": "gpt-4o-mini",
-        "messages": [{"role": "user", "content": prompt}],
-        "temperature": 0.2,
-    }
-    if max_output_tokens is not None:
-        body["max_tokens"] = max(64, int(max_output_tokens))
-    if json_mode:
-        body["response_format"] = {"type": "json_object"}
-    payload = json.dumps(body).encode()
-    req = urllib.request.Request(
-        "https://api.openai.com/v1/chat/completions",
-        data=payload,
-        headers={
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-        },
-    )
+    """One model call through ai_chat, parsed as JSON.
+
+    api_key is the OpenAI key; Hugging Face takes over when OpenAI can't
+    answer. When meta is given, it receives the ai_backend and model used.
+    """
+    messages = [{"role": "user", "content": prompt}]
+
     def _request() -> tuple[str, str]:
-        with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:
-            choice = json.loads(resp.read())["choices"][0]
-        return (choice.get("message") or {}).get("content") or "", choice.get("finish_reason") or ""
+        result = ai_chat.chat(
+            messages,
+            json_mode=json_mode,
+            max_tokens=max_output_tokens,
+            temperature=0.2,
+            purpose="summarize",
+            timeout=timeout_seconds,
+            keys={"openai": api_key},
+        )
+        if meta is not None:
+            meta["ai_backend"] = result.provider
+            meta["model"] = result.model
+        return result.text, result.finish_reason
 
     raw, finish_reason = _request()
     try:
@@ -3933,7 +3942,7 @@ def _summarize_participant_response(response_text: str, api_key: str) -> str:
     cleaned_response = re.sub(r"\s+", " ", (response_text or "")).strip()
     if not cleaned_response:
         return ""
-    if not api_key:
+    if not ai_chat.any_provider_configured({"openai": api_key}):
         return "Teacher added follow-up context on this reflection."
 
     try:
