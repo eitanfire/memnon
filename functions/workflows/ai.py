@@ -4,6 +4,11 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
+import socket
+import subprocess
+import tempfile
+import urllib.error
 import urllib.request
 
 import ai_chat
@@ -163,27 +168,109 @@ def load_openai_api_key() -> str:
     return os.environ.get("OPENAI_API_KEY", "")
 
 
-def transcribe_audio_bytes(audio_bytes: bytes, filename: str, api_key: str) -> str:
+OPENAI_TRANSCRIBE_URL = "https://api.openai.com/v1/audio/transcriptions"
+HF_TRANSCRIBE_URL = "https://router.huggingface.co/v1/audio/transcriptions"
+OPENAI_TRANSCRIBE_MODEL = "whisper-1"
+# Pinned like the chat model: DeepInfra keeps no audio or transcripts.
+HF_TRANSCRIBE_MODEL = "openai/whisper-large-v3:deepinfra"
+# OpenAI rejects files over 25 MB; long captures (a 47-min meeting is ~43 MB
+# of m4a) are cut into compact segments first.
+CHUNK_TRIGGER_BYTES = 20 * 1024 * 1024
+CHUNK_SECONDS = 600
+
+
+def _multipart(fields: dict, audio_bytes: bytes, filename: str) -> tuple[bytes, str]:
     boundary = "MemnonWhisper" + hashlib.md5(audio_bytes[:64]).hexdigest()
     ext = Path(filename).suffix.lower() or ".m4a"
     mime = "audio/mp4" if ext in (".m4a", ".mp4") else f"audio/{ext.lstrip('.')}"
-    body = (
-        f"--{boundary}\r\n"
-        f'Content-Disposition: form-data; name="model"\r\n\r\nwhisper-1\r\n'
-        f"--{boundary}\r\n"
-        f'Content-Disposition: form-data; name="language"\r\n\r\nen\r\n'
+    head = b"".join(
+        f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode()
+        for name, value in fields.items()
+    )
+    body = head + (
         f"--{boundary}\r\n"
         f'Content-Disposition: form-data; name="file"; filename="{filename}"\r\n'
         f"Content-Type: {mime}\r\n\r\n"
     ).encode() + audio_bytes + f"\r\n--{boundary}--\r\n".encode()
+    return body, boundary
 
+
+def _transcribe_once(audio_bytes: bytes, filename: str, provider: str, api_key: str) -> str:
+    url, model = (
+        (OPENAI_TRANSCRIBE_URL, OPENAI_TRANSCRIBE_MODEL)
+        if provider == "openai"
+        else (HF_TRANSCRIBE_URL, os.environ.get("MEMNON_HF_TRANSCRIBE_MODEL", "") or HF_TRANSCRIBE_MODEL)
+    )
+    body, boundary = _multipart({"model": model, "language": "en"}, audio_bytes, filename)
     req = urllib.request.Request(
-        "https://api.openai.com/v1/audio/transcriptions",
+        url,
         data=body,
         headers={
             "Authorization": f"Bearer {api_key}",
             "Content-Type": f"multipart/form-data; boundary={boundary}",
         },
     )
-    with urllib.request.urlopen(req, timeout=120) as response:
+    with urllib.request.urlopen(req, timeout=300) as response:
         return json.loads(response.read())["text"].strip()
+
+
+def _transcribe_with_fallback(audio_bytes: bytes, filename: str, keys: dict) -> str:
+    failures = []
+    for provider in ai_chat.provider_order():
+        api_key = keys.get(provider) or ""
+        if provider not in ("openai", "huggingface") or not api_key:
+            failures.append(f"{provider} unavailable")
+            continue
+        try:
+            text = _transcribe_once(audio_bytes, filename, provider, api_key)
+        except urllib.error.HTTPError as exc:
+            if exc.code in ai_chat.FALLBACK_STATUSES or exc.code >= 500:
+                failures.append(f"{provider} HTTP {exc.code}")
+                print(f"[transcribe] {provider} HTTP {exc.code}; trying next provider")
+                continue
+            raise
+        except (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError) as exc:
+            failures.append(f"{provider} unreachable: {type(exc).__name__}")
+            print(f"[transcribe] {provider} unreachable; trying next provider")
+            continue
+        print(f"[transcribe] answered by {provider}")
+        return text
+    raise ai_chat.AllProvidersFailed(f"transcribe: no provider answered ({'; '.join(failures)})")
+
+
+def _ffmpeg_exe() -> str:
+    try:
+        import imageio_ffmpeg
+
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        return shutil.which("ffmpeg") or ""
+
+
+def split_audio(audio_bytes: bytes, filename: str, chunk_seconds: int = CHUNK_SECONDS) -> list[tuple[bytes, str]]:
+    """Cut audio into mono 16 kHz m4a segments (~5 MB per 10 min), in order."""
+    ffmpeg = _ffmpeg_exe()
+    if not ffmpeg:
+        raise RuntimeError("ffmpeg unavailable for chunking long audio")
+    ext = Path(filename).suffix.lower() or ".m4a"
+    with tempfile.TemporaryDirectory() as tmp:
+        source = Path(tmp) / f"source{ext}"
+        source.write_bytes(audio_bytes)
+        subprocess.run(
+            [ffmpeg, "-loglevel", "error", "-y", "-i", str(source), "-vn", "-ac", "1", "-ar", "16000",
+             "-c:a", "aac", "-b:a", "64k", "-f", "segment", "-segment_time", str(chunk_seconds),
+             "-reset_timestamps", "1", str(Path(tmp) / "chunk-%03d.m4a")],
+            check=True, capture_output=True, timeout=600,
+        )
+        return [(p.read_bytes(), p.name) for p in sorted(Path(tmp).glob("chunk-*.m4a"))]
+
+
+def transcribe_audio_bytes(audio_bytes: bytes, filename: str, api_key: str) -> str:
+    """Whisper transcription: OpenAI first, HF-hosted whisper-large-v3 when
+    OpenAI can't answer. api_key is the OpenAI key; the HF key comes from
+    HUGGING_FACE_API_KEY. Long audio is transcribed in segments."""
+    keys = {**ai_chat.default_keys(), **({"openai": api_key} if api_key else {})}
+    if len(audio_bytes) <= CHUNK_TRIGGER_BYTES:
+        return _transcribe_with_fallback(audio_bytes, filename, keys)
+    parts = [_transcribe_with_fallback(chunk, name, keys) for chunk, name in split_audio(audio_bytes, filename)]
+    return " ".join(part for part in parts if part).strip()
