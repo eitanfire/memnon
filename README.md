@@ -297,6 +297,24 @@ The exact path is printed by `setup.sh`. It will look like `/opt/homebrew/bin/py
 
 ---
 
+## Production Checkout
+
+Keep the LaunchAgent off your working copy so it does not run whichever branch you have checked out:
+
+```bash
+scripts/prod-update.sh
+```
+
+It keeps a worktree at `~/Sites/memnon-prod` detached at `origin/main` with its own `.venv`
+(`requirements-prod.txt`), renders `launchd/com.memnon.voice-pipeline.prod.plist`, checks the
+paths in your `config.json`, and prints (does not run) the `launchctl` commands to switch the
+agent over. Config and runtime data stay where they are: the agent keeps using your existing
+`config.json` via `--config`, and relative paths in it resolve against that file's directory.
+Any config path the script flags as `CODE` (a template or script tracked in git) should be
+pointed at `~/Sites/memnon-prod` so production does not read it from your working copy.
+
+---
+
 ## AI Backends
 
 AI is **disabled by default** — transcripts still land in Obsidian without it.
