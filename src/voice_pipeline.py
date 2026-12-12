@@ -1928,6 +1928,8 @@ def run_ai_morning(
         result["briefing_script"] = briefing.get("briefing_script", "").strip()
         result["focus_theme"] = briefing.get("focus_theme", "").strip()
         print(f"[morning] briefing focus: {result['focus_theme']}")
+    except ai_chat.AllProvidersFailed:
+        raise
     except Exception as exc:
         print(f"[morning] briefing AI call failed: {exc}")
 
@@ -1939,6 +1941,8 @@ def run_ai_morning(
             result["reflection_script"] = reflection.get("reflection_script", "").strip()
             result["music_mood"] = reflection.get("music_mood", "hopeful").strip()
             print(f"[morning] reflection mood: {result['music_mood']} | {len(recent_notes)} notes used")
+        except ai_chat.AllProvidersFailed:
+            raise
         except Exception as exc:
             print(f"[morning] reflection AI call failed: {exc}")
     else:
@@ -2102,6 +2106,38 @@ def write_last_run(config: Dict[str, Any], results: List[ProcessResult]) -> None
     write_json(runtime_dir / "last-run.json", payload)
 
 
+def prepare_lane_ai(config: Dict[str, Any], workflow: str, transcript: str) -> Dict[str, Any]:
+    """Make every AI call a workflow lane needs, before anything is written.
+
+    process_file calls this before it writes the note or moves the audio, so
+    ai_chat.AllProvidersFailed here leaves no note, no archive move, and no
+    lane output behind: the recording stays in raw/ and the retry starts clean.
+    run_lane_actions then only writes what this returned.
+    """
+    actions = config.get("lane_actions", {}).get(workflow, {})
+    results: Dict[str, Any] = {}
+    if not actions:
+        return results
+
+    if actions.get("generate_coaching_note"):
+        context = load_context_feeds(actions)
+        results["coaching"] = run_ai_coaching_analysis(config, transcript, context)
+
+    if actions.get("generate_wisdom_note"):
+        passages = load_corpus_passages(config)
+        if passages:
+            context = load_context_feeds(actions)
+            results["wisdom"] = run_ai_wisdom_synthesis(config, transcript, passages, context)
+
+    if actions.get("generate_daily_briefing"):
+        professional_context = load_context_feeds(actions)
+        lookback = int(actions.get("reflection_lookback_days", 7))
+        recent_notes = load_recent_wisdom_notes(config, lookback_days=lookback)
+        results["morning"] = run_ai_morning(config, transcript, professional_context, recent_notes)
+
+    return results
+
+
 def run_lane_actions(
     config: Dict[str, Any],
     workflow: str,
@@ -2112,6 +2148,7 @@ def run_lane_actions(
     entry_id: str = "",
     file_mtime: Optional[datetime] = None,
     archived_audio_path: Optional[Path] = None,
+    lane_ai: Optional[Dict[str, Any]] = None,
 ) -> None:
     """Execute any downstream actions configured for a workflow lane.
 
@@ -2125,11 +2162,16 @@ def run_lane_actions(
     Note: source_path may no longer exist on disk when this is called (the
     file has been moved to the archive). Do NOT call source_path.stat() here.
     Use file_mtime (captured before the move) for the timestamp.
+
+    lane_ai is the output of prepare_lane_ai(); when omitted, the AI calls
+    are made here.
     """
     lane_actions = config.get("lane_actions", {})
     actions = lane_actions.get(workflow, {})
     if not actions:
         return
+    if lane_ai is None:
+        lane_ai = prepare_lane_ai(config, workflow, transcript)
 
     append_path_raw = actions.get("append_jsonl")
     if append_path_raw:
@@ -2155,9 +2197,8 @@ def run_lane_actions(
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
     # Professional coaching analysis — triggered by generate_coaching_note: true
-    if actions.get("generate_coaching_note"):
-        context = load_context_feeds(actions)
-        coaching = run_ai_coaching_analysis(config, transcript, context)
+    if "coaching" in lane_ai:
+        coaching = lane_ai["coaching"]
         coaching_path = write_coaching_note(
             config,
             source_note_path=note_path,
@@ -2169,27 +2210,21 @@ def run_lane_actions(
             print(f"[coaching] note → {coaching_path}")
 
     # Wisdom synthesis — triggered by generate_wisdom_note: true in lane_actions
-    if actions.get("generate_wisdom_note"):
-        passages = load_corpus_passages(config)
-        if passages:
-            context = load_context_feeds(actions)
-            synthesis = run_ai_wisdom_synthesis(config, transcript, passages, context)
-            wisdom_path = write_wisdom_note(
-                config,
-                source_note_path=note_path,
-                transcript=transcript,
-                file_mtime=file_mtime or datetime.now().astimezone().replace(microsecond=0),
-                synthesis=synthesis,
-            )
-            if wisdom_path:
-                generate_wisdom_audio(actions, synthesis, wisdom_path)
+    if "wisdom" in lane_ai:
+        synthesis = lane_ai["wisdom"]
+        wisdom_path = write_wisdom_note(
+            config,
+            source_note_path=note_path,
+            transcript=transcript,
+            file_mtime=file_mtime or datetime.now().astimezone().replace(microsecond=0),
+            synthesis=synthesis,
+        )
+        if wisdom_path:
+            generate_wisdom_audio(actions, synthesis, wisdom_path)
 
     # Morning briefing — triggered by generate_daily_briefing: true in lane_actions
-    if actions.get("generate_daily_briefing"):
-        professional_context = load_context_feeds(actions)
-        lookback = int(actions.get("reflection_lookback_days", 7))
-        recent_notes = load_recent_wisdom_notes(config, lookback_days=lookback)
-        morning = run_ai_morning(config, transcript, professional_context, recent_notes)
+    if "morning" in lane_ai:
+        morning = lane_ai["morning"]
         if morning:
             date_str = (file_mtime or datetime.now().astimezone()).strftime("%Y-%m-%d")
             generate_morning_audio(actions, morning, date_str)
@@ -2271,6 +2306,10 @@ def process_file(config: Dict[str, Any], source_path: Path, lane: str = "batch")
         if transcript:
             workflow, routing_reason, transcript = detect_workflow(transcript, config)
             ai_payload = run_ai(config, transcript, workflow)
+        # Every AI call happens before anything is written or moved, so an
+        # AllProvidersFailed from a lane action leaves the recording in raw/
+        # with no note or lane output to duplicate on the retry.
+        lane_ai = prepare_lane_ai(config, workflow, transcript) if transcript else {}
         # Compute archive path now that we have the AI title — audio file gets
         # a slug filename that matches the Obsidian note instead of the iPhone name.
         title = note_title(source_path, ai_payload)
@@ -2288,6 +2327,7 @@ def process_file(config: Dict[str, Any], source_path: Path, lane: str = "batch")
             entry_id=entry_id,
             file_mtime=file_mtime,
             archived_audio_path=archived_audio_path,
+            lane_ai=lane_ai,
         )
         if lane == "gpt" and config["gpt_handoff"].get("enabled"):
             gpt_packet_path = write_gpt_packet(

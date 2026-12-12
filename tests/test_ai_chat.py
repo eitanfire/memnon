@@ -11,7 +11,7 @@ import time
 import unittest
 import urllib.error
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -205,6 +205,67 @@ class PipelineRetryTests(unittest.TestCase):
             self.assertEqual(process.call_count, 2)
             state = json.loads(Path(self.config["state_file"]).read_text())
             self.assertEqual(next(iter(state["processed"].values()))["attempts"], 2)
+
+    def test_lane_action_ai_failure_retries_without_duplicates(self):
+        root = Path(self.tmp.name)
+        intake = root / "intake.jsonl"
+        coaching_dir = root / "coaching"
+        coaching_dir.mkdir()
+        self.config["lane_actions"] = {
+            "professional": {"append_jsonl": str(intake), "generate_coaching_note": True},
+        }
+        self.config["note_template_path"] = str(ROOT / "templates" / "voice-note.md")
+        self.config["tag_reference_dirs"] = []
+        payload = {"title": "Team sync", "summary": "S", "action_items": [], "suggested_tags": []}
+        coaching = Mock(side_effect=[
+            ai_chat.AllProvidersFailed("coaching: no provider answered"),
+            {"coaching_title": "Coaching", "observations": "O"},
+        ])
+
+        def fake_coaching_note(config, source_note_path, transcript, file_mtime, coaching):
+            path = coaching_dir / f"{source_note_path.stem}-coaching.md"
+            path.write_text(coaching["observations"])
+            return path
+
+        candidate = vp.CandidateAudio(lane="batch", path=self.audio)
+        with patch.object(vp, "candidate_files", side_effect=lambda c: [candidate] if self.audio.exists() else []), \
+                patch.object(vp, "is_locally_readable", return_value=True), \
+                patch.object(vp, "write_last_run"), \
+                patch.object(vp, "transcribe_audio", return_value=("a long enough transcript here", None)), \
+                patch.object(vp, "detect_workflow", side_effect=lambda t, c: ("professional", "keyword", t)), \
+                patch.object(vp, "run_ai", return_value=payload), \
+                patch.object(vp, "load_context_feeds", return_value=""), \
+                patch.object(vp, "run_ai_coaching_analysis", coaching), \
+                patch.object(vp, "write_coaching_note", side_effect=fake_coaching_note), \
+                patch.object(vp, "maybe_run_orchestration"):
+            vp.process_pending(self.config)  # first poll: size snapshot only
+            [first] = vp.process_pending(self.config)  # note AI ok, coaching AI fails
+
+            self.assertEqual(first.status, "retry")
+            self.assertTrue(self.audio.exists())
+            self.assertEqual(list(Path(self.config["archive_audio_dir"]).rglob("*")), [])
+            self.assertEqual(list(Path(self.config["failed_audio_dir"]).iterdir()), [])
+            self.assertEqual(list(Path(self.config["obsidian_inbox_dir"]).rglob("*.md")), [])
+            self.assertFalse(intake.exists())
+            self.assertEqual(list(coaching_dir.iterdir()), [])
+
+            state = json.loads(Path(self.config["state_file"]).read_text())
+            entry = next(iter(state["processed"].values()))
+            entry["next_attempt_at"] = time.time() - 1
+            Path(self.config["state_file"]).write_text(json.dumps(state))
+            [second] = vp.process_pending(self.config)  # backoff elapsed: completes
+
+        self.assertEqual(second.status, "done", second.error)
+        self.assertFalse(self.audio.exists())
+        self.assertTrue(Path(second.archived_audio_path).exists())
+        self.assertEqual(len([p for p in Path(self.config["archive_audio_dir"]).rglob("*") if p.is_file()]), 1)
+        self.assertEqual(len(list(Path(self.config["obsidian_inbox_dir"]).rglob("*.md"))), 1)
+        lines = intake.read_text().splitlines()
+        self.assertEqual(len(lines), 1)
+        self.assertEqual(json.loads(lines[0])["source_audio_path"], second.archived_audio_path)
+        self.assertEqual(len(list(coaching_dir.iterdir())), 1)
+        state = json.loads(Path(self.config["state_file"]).read_text())
+        self.assertEqual([e["status"] for e in state["processed"].values()], ["done"])
 
     def test_note_records_the_answering_backend(self):
         quota = _http_error(ai_chat.OPENAI_URL, 429, b'{"error":{"code":"insufficient_quota"}}')
