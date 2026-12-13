@@ -3,6 +3,7 @@
 #
 # Production code runs from its own worktree (default ~/Sites/memnon-prod), detached at
 # origin/main, so the LaunchAgent no longer runs whatever branch the dev checkout has out.
+# A candidate worktree is checked before the live checkout is moved.
 # Config and runtime data are NOT copied: the agent keeps pointing at the existing
 # config.json via --config, and relative paths in it still resolve against that file's
 # directory (see load_config in src/voice_pipeline.py).
@@ -40,35 +41,37 @@ die()  { echo "error: $*" >&2; exit 1; }
 
 step "Fetching origin"
 git -C "$DEV" fetch --quiet origin
+TARGET="$(git -C "$DEV" rev-parse --verify "$REF^{commit}")" \
+  || die "cannot resolve $REF to a commit"
 
-step "Checking out $REF in $PROD"
+step "Checking production worktree"
 if [[ -e "$PROD" ]]; then
   git -C "$PROD" rev-parse --is-inside-work-tree >/dev/null 2>&1 \
     || die "$PROD exists but is not a git worktree"
   if [[ -n "$(git -C "$PROD" status --porcelain --untracked-files=no)" ]]; then
     die "$PROD has local changes to tracked files; production must stay clean"
   fi
-  git -C "$PROD" checkout --quiet --detach "$REF"
+  [[ "$(git -C "$PROD" rev-parse --show-toplevel)" == "$(cd "$PROD" && pwd -P)" ]] \
+    || die "$PROD is inside another worktree"
 else
-  git -C "$DEV" worktree add --quiet --detach "$PROD" "$REF"
+  # Initial setup has no running production checkout to protect.
+  git -C "$DEV" worktree add --quiet --detach "$PROD" "$TARGET"
 fi
-echo "    $(git -C "$PROD" log -1 --format='%h %s')"
 
-step "Installing requirements into $PROD/.venv"
-if [[ ! -x "$PROD/.venv/bin/python" ]]; then
-  command -v "$PYTHON" >/dev/null || die "$PYTHON not found (set MEMNON_PYTHON)"
-  "$PYTHON" -m venv "$PROD/.venv"
-fi
-"$PROD/.venv/bin/python" -m pip install --quiet --upgrade pip
-"$PROD/.venv/bin/python" -m pip install --quiet -r "$PROD/requirements-prod.txt"
-echo "    $("$PROD/.venv/bin/python" --version)"
+step "Staging $REF"
+STAGE="$(mktemp -d "${TMPDIR:-/tmp}/memnon-prod-update.XXXXXX")"
+rmdir "$STAGE"
+cleanup() { git -C "$DEV" worktree remove --force "$STAGE" >/dev/null 2>&1 || true; }
+trap cleanup EXIT
+git -C "$DEV" worktree add --quiet --detach "$STAGE" "$TARGET"
+echo "    $(git -C "$STAGE" log -1 --format='%h %s')"
 
 step "Checking paths in $CONFIG"
 # Every path-like string in the config, resolved the way load_config does (relative to
 # the config's directory). Paths inside the dev checkout are fine when they are local
 # data (gitignored); paths to tracked files there are code that still follows the dev
 # branch, and should point at $PROD instead.
-RUNTIME_DIR="$("$PROD/.venv/bin/python" - "$CONFIG" "$DEV" <<'PY'
+RUNTIME_DIR="$(python3 - "$CONFIG" "$DEV" <<'PY'
 import json, os, subprocess, sys
 from pathlib import Path
 
@@ -81,7 +84,7 @@ tracked = set(subprocess.run(["git", "-C", str(dev), "ls-files"], capture_output
 
 def resolve(raw):
     p = Path(os.path.expandvars(os.path.expanduser(raw)))
-    return p if p.is_absolute() else (base / p).resolve()
+    return p.resolve() if p.is_absolute() else (base / p).resolve()
 
 def walk(node, key=""):
     if isinstance(node, dict):
@@ -114,8 +117,9 @@ for key, raw in walk(config):
         print(f"    MISSING {key}: {raw} -> {path}", file=sys.stderr)
     elif rel is not None:
         print(f"    ok      {key}: {raw} (local data in the dev checkout)", file=sys.stderr)
-if not problems:
-    print("    no config path runs code from the dev checkout", file=sys.stderr)
+if problems:
+    raise SystemExit(f"{problems} config path(s) run tracked code from the dev checkout")
+print("    no config path runs code from the dev checkout", file=sys.stderr)
 
 print(resolve(config.get("runtime_dir", "./runtime")))
 PY
@@ -127,13 +131,33 @@ mkdir -p "$PROD/.local"
 sed -e "s#__PROD_ROOT__#$PROD#g" \
     -e "s#__CONFIG_PATH__#$CONFIG#g" \
     -e "s#__RUNTIME_DIR__#$RUNTIME_DIR#g" \
-    "$PROD/launchd/$LABEL.prod.plist" > "$RENDERED"
+    "$STAGE/launchd/$LABEL.prod.plist" > "$RENDERED"
 plutil -lint "$RENDERED" >/dev/null
 echo "    $RENDERED"
 
+step "Installing candidate requirements into $PROD/.venv"
+# The live checkout is still on its previous commit while dependencies are
+# installed and the candidate is checked. A failed install cannot switch code.
+if [[ ! -x "$PROD/.venv/bin/python" ]]; then
+  command -v "$PYTHON" >/dev/null || die "$PYTHON not found (set MEMNON_PYTHON)"
+  "$PYTHON" -m venv "$PROD/.venv"
+fi
+"$PROD/.venv/bin/python" -m pip install --quiet --upgrade pip
+"$PROD/.venv/bin/python" -m pip install --quiet -r "$STAGE/requirements-prod.txt"
+echo "    $("$PROD/.venv/bin/python" --version)"
+
 step "Smoke test (no processing)"
-"$PROD/.venv/bin/python" "$PROD/src/voice_pipeline.py" --help >/dev/null
+"$PROD/.venv/bin/python" "$STAGE/src/voice_pipeline.py" --help >/dev/null
 echo "    voice_pipeline.py imports cleanly"
+
+step "Switching production checkout to $REF"
+PREVIOUS="$(git -C "$PROD" rev-parse HEAD)"
+if ! git -C "$PROD" checkout --quiet --detach "$TARGET"; then
+  git -C "$PROD" checkout --quiet --force --detach "$PREVIOUS" \
+    || die "checkout failed and rollback to $PREVIOUS also failed"
+  die "checkout failed; restored $PREVIOUS"
+fi
+echo "    $(git -C "$PROD" log -1 --format='%h %s')"
 
 cat <<EOF
 
