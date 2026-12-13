@@ -17,10 +17,15 @@ Config (config.json, all keys optional except uid):
                   "recent_notes", "people_household"],
       "build_after_hour": 3,
       "max_chars": 12000,
-      "people_known": [{"name": "...", "relationship": "wife", "note": ""}]
+      "people_known": [{"name": "...", "relationship": "wife", "note": "",
+                        "emails": ["their Google account address"]}]
     }
 
 people_known (optional) names people outright; they lead the section.
+Their optional emails go only into the pack's structured "people" field, never
+into the Markdown: the brief uses them to say whose calendar event something
+is ("Sam has a shift") instead of treating a shared-calendar event as the
+listener's.
 People and household are derived ONLY from sources where the listener is the
 speaker or author (therapy notes, the Growls log, memos where they spoke the
 lane label, typed entries). Ambient multi-speaker recordings never feed it,
@@ -463,8 +468,22 @@ def build_pack(
         "generated_at": now,
         "total_chars": len(markdown),
         "sources": sources,
+        "people": known_people_identities(cfg.get("people_known") or []),
         "version": 1,
     }
+
+
+def known_people_identities(known: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Name and addresses of each known person who has any, for calendar
+    ownership in the brief. Addresses are lowercased; nothing else is kept."""
+    people = []
+    for person in known:
+        name = str(person.get("name") or "").strip()
+        raw = person.get("emails") or []
+        emails = sorted({str(e).strip().lower() for e in (raw if isinstance(raw, list) else [raw]) if "@" in str(e)})
+        if name and emails:
+            people.append({"name": name, "emails": emails})
+    return people
 
 
 def _vault_dir(config: Dict[str, Any], cfg: Dict[str, Any]) -> Path:
