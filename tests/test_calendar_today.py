@@ -43,7 +43,8 @@ EVENTS_BY_CALENDAR = {
         {"id": "e7", "summary": "Staff meeting", "status": "confirmed",
          "start": {"dateTime": "2026-11-09T09:00:00-07:00"}, "end": {"dateTime": "2026-11-09T09:45:00-07:00"}},
         {"id": "e8", "summary": "Parent call", "status": "confirmed",
-         "start": {"dateTime": "2026-11-09T11:00:00-07:00"}, "end": {"dateTime": "2026-11-09T11:15:00-07:00"}},
+         "start": {"dateTime": "2026-11-09T11:00:00-07:00"}, "end": {"dateTime": "2026-11-09T11:15:00-07:00"},
+         "creator": {"email": "listener@example.com", "self": True}},
     ],
     "hidden-id": [
         {"id": "e9", "summary": "Hidden calendar event", "status": "confirmed",

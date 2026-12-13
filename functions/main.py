@@ -1816,7 +1816,95 @@ def _event_is_declined(item: dict) -> bool:
     return False
 
 
-def _normalize_calendar_event(item: dict, tz: ZoneInfo, today: date) -> dict | None:
+CALENDAR_OWNER_LISTENER = "listener"
+CALENDAR_OWNER_OTHER = "other"
+CALENDAR_OWNER_UNKNOWN = "unknown"
+
+
+def _is_calendar_address(email: str) -> bool:
+    """A calendar's own id, not a person: shared and imported calendars are
+    the organizer of their own events, with self set for the calendar's owner."""
+    email = (email or "").lower()
+    return email.endswith(".calendar.google.com") or email.endswith("@group.v.calendar.google.com")
+
+
+def _calendar_person_name(person: dict | None, people_by_email: dict[str, str]) -> str:
+    """Spoken name for a creator or organizer: a known person's name, else a
+    display name that is not an address. Never an email address."""
+    if not isinstance(person, dict):
+        return ""
+    known = people_by_email.get(_safe_string(person.get("email")).lower(), "")
+    if known:
+        return known
+    name = _safe_string(person.get("displayName"))
+    return name[:60] if name and "@" not in name else ""
+
+
+def _calendar_event_ownership(
+    item: dict,
+    listener_emails: set[str] | None = None,
+    people_by_email: dict[str, str] | None = None,
+    calendar_id: str = "",
+) -> dict:
+    """Whose event this is, for the spoken brief: {"kind", "name", "listener_attending"}.
+
+    A visible event is not the listener's work by default. Shared family
+    calendars put other people's plans in front of the listener, and the
+    calendar itself is the organizer (with self set) for whoever owns it."""
+    listener_emails = {e.lower() for e in (listener_emails or set()) if e}
+    people_by_email = people_by_email or {}
+
+    def is_listener(person: dict | None) -> bool:
+        if not isinstance(person, dict):
+            return False
+        email = _safe_string(person.get("email")).lower()
+        if email and _is_calendar_address(email):
+            return False
+        return bool(person.get("self")) or (bool(email) and email in listener_emails)
+
+    attendees = [a for a in (item.get("attendees") or []) if isinstance(a, dict) and not a.get("resource")]
+    listener_attending = any(is_listener(a) for a in attendees)
+    if listener_attending:
+        return {"kind": CALENDAR_OWNER_LISTENER, "name": "", "listener_attending": True}
+
+    organizer = item.get("organizer") if isinstance(item.get("organizer"), dict) else None
+    if organizer and _is_calendar_address(_safe_string(organizer.get("email"))):
+        organizer = None  # the shared calendar, not a person
+    creator = item.get("creator") if isinstance(item.get("creator"), dict) else None
+
+    # A person who organizes an event the listener is not attending owns it;
+    # otherwise whoever created it does.
+    for person in (organizer, creator):
+        if not person or not (_safe_string(person.get("email")) or person.get("self")):
+            continue
+        if is_listener(person):
+            return {"kind": CALENDAR_OWNER_LISTENER, "name": "", "listener_attending": False}
+        name = _calendar_person_name(person, people_by_email)
+        if name:
+            return {"kind": CALENDAR_OWNER_OTHER, "name": name, "listener_attending": False}
+        return {"kind": CALENDAR_OWNER_UNKNOWN, "name": "", "listener_attending": False}
+
+    # No creator or organizer: fall back on whose calendar it is.
+    calendar_id = (calendar_id or "").lower()
+    if calendar_id == "primary" or (calendar_id and calendar_id in listener_emails):
+        return {"kind": CALENDAR_OWNER_LISTENER, "name": "", "listener_attending": False}
+    if calendar_id in people_by_email:
+        return {"kind": CALENDAR_OWNER_OTHER, "name": people_by_email[calendar_id], "listener_attending": False}
+    return {"kind": CALENDAR_OWNER_UNKNOWN, "name": "", "listener_attending": False}
+
+
+def _calendar_event_is_listeners(event: dict) -> bool:
+    """Events normalized before ownership existed count as the listener's."""
+    return _safe_string(event.get("owner_kind") or CALENDAR_OWNER_LISTENER) == CALENDAR_OWNER_LISTENER
+
+
+def _normalize_calendar_event(
+    item: dict,
+    tz: ZoneInfo,
+    today: date,
+    listener_emails: set[str] | None = None,
+    people_by_email: dict[str, str] | None = None,
+) -> dict | None:
     """One event as the brief needs it, or None when it should not be spoken:
     cancelled, declined, untitled, or not actually on today's date."""
     if not isinstance(item, dict) or item.get("status") == "cancelled" or _event_is_declined(item):
@@ -1835,6 +1923,7 @@ def _normalize_calendar_event(item: dict, tz: ZoneInfo, today: date) -> dict | N
             return None
     elif start.date() != today:
         return None
+    ownership = _calendar_event_ownership(item, listener_emails, people_by_email, _safe_string(item.get("_calendar_id")))
     return {
         "id": _safe_string(item.get("id")),
         "title": title,
@@ -1844,13 +1933,16 @@ def _normalize_calendar_event(item: dict, tz: ZoneInfo, today: date) -> dict | N
         "location": _safe_string(item.get("location"))[:120],
         "calendar": _safe_string(item.get("_calendar_name")),
         "people": _calendar_event_people(item),
+        "owner_kind": ownership["kind"],
+        "owner_name": ownership["name"],
+        "listener_attending": ownership["listener_attending"],
     }
 
 
 def _calendar_event_people(item: dict, limit: int = 6) -> list[str]:
-    """Display names of the other people on an event. The calendar is the
-    listener's own, so it is a trusted source for who they meet. No email
-    addresses: a name that cannot be spoken is left out."""
+    """Display names of the other people on an event. When the listener is
+    attending, these are who they meet. No email addresses: a name that
+    cannot be spoken is left out."""
     people = []
     for attendee in item.get("attendees") or []:
         if not isinstance(attendee, dict) or attendee.get("self") or attendee.get("resource"):
@@ -1900,6 +1992,8 @@ def _is_commute_day(user_data: dict, local_now: datetime, calendar_events: list[
         return True
     home = _normalize_for_match(_safe_string(user_data.get("home_address")))
     for event in calendar_events or []:
+        if not _calendar_event_is_listeners(event):
+            continue
         location = _normalize_for_match(_safe_string(event.get("location")))
         if not event.get("all_day") and location and location != home:
             return True
@@ -1910,10 +2004,18 @@ def _calendar_event_ref(index: int) -> str:
     return f"C{index + 1}"
 
 
-def _load_calendar_events(uid: str, user_data: dict, local_now: datetime) -> tuple[list[dict], str]:
+def _load_calendar_events(
+    uid: str,
+    user_data: dict,
+    local_now: datetime,
+    people_by_email: dict[str, str] | None = None,
+) -> tuple[list[dict], str]:
     """Read today's events from the calendars the user shows in Google
     Calendar. Read-only. Returns (events in start order, omission_reason);
-    any failure is a silent omission, the way tasks and weather are."""
+    any failure is a silent omission, the way tasks and weather are.
+
+    people_by_email maps known addresses to names (from the private context
+    pack), so an event someone else added can be spoken as theirs."""
     if not _user_calendar_connected(user_data):
         return [], "not_connected"
     tz = local_now.tzinfo if isinstance(local_now.tzinfo, ZoneInfo) else ZoneInfo(_safe_timezone_name(user_data.get("daily_feed_timezone")))
@@ -1928,6 +2030,13 @@ def _load_calendar_events(uid: str, user_data: dict, local_now: datetime) -> tup
         chosen = [c for c in calendars if isinstance(c, dict) and (c.get("selected") or c.get("primary"))]
         if not chosen:
             chosen = [{"id": "primary", "summary": ""}]
+        # The listener is the signed-in account; their primary calendar id is
+        # their address.
+        listener_emails = {_safe_string(user_data.get("email")).lower()}
+        for calendar in calendars:
+            if isinstance(calendar, dict) and calendar.get("primary") and "@" in _safe_string(calendar.get("id")):
+                listener_emails.add(_safe_string(calendar.get("id")).lower())
+        listener_emails.discard("")
         raw_events: list[dict] = []
         for calendar in chosen:
             calendar_id = _safe_string(calendar.get("id")) or "primary"
@@ -1941,14 +2050,18 @@ def _load_calendar_events(uid: str, user_data: dict, local_now: datetime) -> tup
             ).execute() or {}
             for item in result.get("items") or []:
                 if isinstance(item, dict):
-                    raw_events.append({**item, "_calendar_name": _safe_string(calendar.get("summary"))})
+                    raw_events.append({
+                        **item,
+                        "_calendar_name": _safe_string(calendar.get("summary")),
+                        "_calendar_id": "primary" if calendar.get("primary") else calendar_id,
+                    })
     except Exception as exc:
         print(f"[{uid}] Calendar unavailable: {exc}")
         return [], "api_error"
     events = []
     seen: set[tuple[str, str]] = set()
     for item in raw_events:
-        event = _normalize_calendar_event(item, tz, today)
+        event = _normalize_calendar_event(item, tz, today, listener_emails, people_by_email)
         if not event:
             continue
         key = (event["title"].lower(), event["start"])
@@ -1962,13 +2075,53 @@ def _load_calendar_events(uid: str, user_data: dict, local_now: datetime) -> tup
     return events[:CALENDAR_TODAY_MAX_EVENTS], ""
 
 
+def _calendar_event_family_label(event: dict) -> str:
+    """Where an event of unknown ownership sits, without saying whose it is."""
+    calendar = _safe_string(event.get("calendar"))
+    if calendar and "@" not in calendar:
+        return f"the {calendar} calendar" if not calendar.lower().startswith("the ") else calendar
+    return "the shared calendar"
+
+
+def _calendar_event_third_party_sentence(event: dict) -> str:
+    """One sentence for an event that is not the listener's: the owner's
+    activity when known, otherwise a family-calendar item with no owner."""
+    when = _spoken_event_time(event)
+    if event.get("all_day"):
+        timing = "all day"
+    else:
+        timing = f"from {when}" if " to " in when else f"at {when}"
+    name = _safe_string(event.get("owner_name"))
+    if _safe_string(event.get("owner_kind")) == CALENDAR_OWNER_OTHER and name:
+        return f"{name} has {event['title']} {timing}."
+    return f"On {_calendar_event_family_label(event)}, {event['title']}, {timing}."
+
+
+def _calendar_event_owner_note(event: dict) -> str:
+    """Whose event, for the prompt line. Names only, never addresses."""
+    calendar = _safe_string(event.get("calendar"))
+    on_calendar = f' on the "{calendar}" calendar' if calendar and "@" not in calendar else ""
+    kind = _safe_string(event.get("owner_kind") or CALENDAR_OWNER_LISTENER)
+    if kind == CALENDAR_OWNER_LISTENER:
+        if event.get("listener_attending"):
+            return f"the listener is attending{on_calendar}"
+        return f"the listener's own plan{on_calendar}"
+    name = _safe_string(event.get("owner_name"))
+    if kind == CALENDAR_OWNER_OTHER and name:
+        return f"{name}'s event, added by {name}{on_calendar}; the listener is not attending"
+    return f"owner unknown{on_calendar or ' on a shared calendar'}; the listener is not attending"
+
+
 def _build_deterministic_calendar_today(events: list[dict]) -> str:
     """Spoken calendar walk-through without the model: all-day items, then
-    the timed appointments in order, with a note on the first open stretch."""
+    the timed appointments in order, with a note on the first open stretch.
+    Other people's events are spoken as theirs, after the listener's own."""
     if not events:
         return ""
-    all_day = [e for e in events if e.get("all_day")]
-    timed = [e for e in events if not e.get("all_day")]
+    own = [e for e in events if _calendar_event_is_listeners(e)]
+    others = [e for e in events if not _calendar_event_is_listeners(e)]
+    all_day = [e for e in own if e.get("all_day")]
+    timed = [e for e in own if not e.get("all_day")]
     sentences = []
     if all_day:
         names = ", ".join(e["title"] for e in all_day[:3])
@@ -1984,7 +2137,10 @@ def _build_deterministic_calendar_today(events: list[dict]) -> str:
         if count > 5:
             sentences.append(f"And {count - 5} more after that.")
     else:
-        sentences.append("No timed appointments today, so the hours are yours to shape.")
+        sentences.append("No timed appointments of your own today, so the hours are yours to shape." if others else
+                         "No timed appointments today, so the hours are yours to shape.")
+    for event in others[:3]:
+        sentences.append(_calendar_event_third_party_sentence(event))
     return " ".join(sentences)
 
 
@@ -2653,6 +2809,24 @@ def _daily_feed_context_pack_terms_used(script_text: str, pack_markdown: str, ot
     return sorted(t for t in terms if re.search(rf"\b{re.escape(t)}\b", script))
 
 
+def _context_pack_people_by_email(people) -> dict[str, str]:
+    """Known people's addresses -> spoken names, from the pack's structured
+    people field. Used only to say whose calendar event something is; the
+    addresses never reach the prompt."""
+    mapping: dict[str, str] = {}
+    for person in people if isinstance(people, list) else []:
+        if not isinstance(person, dict):
+            continue
+        name = _safe_string(person.get("name"))[:60]
+        if not name or "@" in name:
+            continue
+        for email in _safe_string_list(person.get("emails"), limit=10):
+            email = email.strip().lower()
+            if "@" in email:
+                mapping.setdefault(email, name)
+    return mapping
+
+
 def _load_context_pack(uid: str, now_utc: datetime) -> tuple[dict | None, str]:
     """users/{uid}/context_pack/current, read-only. Returns (pack, omission_reason)."""
     doc = _get_db().collection("users").document(uid).collection("context_pack").document("current").get()
@@ -2673,6 +2847,7 @@ def _load_context_pack(uid: str, now_utc: datetime) -> tuple[dict | None, str]:
     sources = payload.get("sources") if isinstance(payload.get("sources"), list) else []
     return {
         "markdown": markdown,
+        "people_by_email": _context_pack_people_by_email(payload.get("people")),
         "generated_at": generated_at.isoformat() if generated_at else "",
         "source_ids": [
             _safe_string(s.get("id")) for s in sources
@@ -2879,8 +3054,9 @@ def _build_daily_feed_prompt(
             line = f"[{_calendar_event_ref(index)}] {when} — {event['title']}"
             if event.get("location"):
                 line += f" (at {event['location']})"
-            if event.get("people"):
+            if event.get("people") and _calendar_event_is_listeners(event):
                 line += " — with " + ", ".join(event["people"])
+            line += " — " + _calendar_event_owner_note(event)
             event_lines.append(line)
         calendar_block = (
             "--- TODAY'S CALENDAR (in start order; times are the listener's local time) ---\n"
@@ -2939,6 +3115,16 @@ def _build_daily_feed_prompt(
             "lists names after \"with\", those names outrank any inference.\n"
             "- Each calendar event is spoken once, in calendar_today, which must not be empty. practical_briefing, the "
             "opening and every other segment must not name or restate a calendar event.\n"
+            "- Each calendar line ends by saying whose event it is. Being visible on the listener's calendars does not make "
+            "an event the listener's. Speak of an event marked \"the listener's own plan\" or \"the listener is attending\" "
+            "as the listener's (\"you have...\"). An event marked as another person's is that person's activity: name them "
+            "(\"Sam has a shift from 2 PM to 6 PM\"), and never say \"you\", \"your\" or \"you're scheduled\" about it. "
+            "An event whose owner is unknown is on the family or shared calendar: say so by the calendar's name, without "
+            "saying whose it is and without implying the listener is doing it.\n"
+            "- In every segment, never pull another person's calendar event, or one whose owner is unknown, into the "
+            "listener's work, schedule, tasks, reflections, therapeutic themes or wisdom voices. It may shape the "
+            "listener's day only as what it is (for example, someone being out that afternoon), never as something "
+            "the listener is carrying or showing up for.\n"
         )
 
     anchor_source_options = ", ".join(DAILY_FEED_ANCHOR_SOURCES)
@@ -3183,7 +3369,8 @@ def _build_deterministic_daily_feed_result(
     latest_insight = _safe_string(latest_note.get("insight"))
     time_anchor = _daily_feed_present_day_anchor(local_now)
     lead_task_title = _safe_string((overview_tasks or [{}])[0].get("title"))
-    lead_event_title = _safe_string((calendar_events or [{}])[0].get("title"))
+    # Only the listener's own appointment can anchor their day.
+    lead_event_title = _safe_string(next((e for e in calendar_events or [] if _calendar_event_is_listeners(e)), {}).get("title"))
     # With no reflections the day still needs an anchor: the lead task, the first appointment, else today itself.
     continuity_anchor = _daily_feed_continuity_anchor(notes) or latest_title or lead_task_title or lead_event_title or time_anchor
     theme = latest_title or lead_task_title or lead_event_title or "Today's priorities"
@@ -3312,6 +3499,100 @@ def _calendar_events_in_segment(segments: dict, calendar_events: list[dict], seg
     return refs
 
 
+CALENDAR_GENERIC_TITLE_WORDS = {
+    "the", "and", "for", "with", "from", "at", "on", "in", "of", "to", "a", "an", "my", "our",
+    "meeting", "appointment", "appt", "event", "time", "call", "class", "session", "shift", "practice",
+    "day", "today", "morning", "afternoon", "evening", "night", "lunch", "dinner", "breakfast", "reg",
+}
+_SECOND_PERSON_RE = re.compile(r"\b(you|your|yours|yourself|you're|you’re|you'll|you’ll|you've|you’ve|you'd|you’d)\b", re.IGNORECASE)
+_FOLLOWUP_RE = re.compile(r"^(that|it|this|which)\b", re.IGNORECASE)
+# A sentence ends at . ! ? before a capital or quote, so "reg. shift" stays whole.
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+(?=[A-Z\"“'‘(])")
+
+
+def _calendar_title_tokens(title: str) -> tuple[set[str], set[str]]:
+    """(acronyms, distinctive words) of an event title, lowercased."""
+    acronyms = {w.lower() for w in re.findall(r"\b[A-Z][A-Z0-9]{2,}\b", title or "")}
+    words = {
+        w for w in _normalize_for_match(title).split()
+        if len(w) >= 3 and w not in CALENDAR_GENERIC_TITLE_WORDS and w not in acronyms
+    }
+    return acronyms, words
+
+
+def _sentence_mentions_event(sentence: str, event: dict) -> bool:
+    """Loose match: an acronym from the title, or most of its distinctive
+    words (by prefix, so "reg." matches "registration")."""
+    spoken = _normalize_for_match(sentence).split()
+    if not spoken:
+        return False
+    acronyms, words = _calendar_title_tokens(_safe_string(event.get("title")))
+    if any(a in spoken for a in acronyms):
+        return True
+    if not words:
+        return False
+    hits = sum(1 for w in words if any(s.startswith(w[:5]) for s in spoken))
+    return hits >= max(1, (len(words) + 1) // 2)
+
+
+def _enforce_calendar_ownership(segments: dict, calendar_events: list[dict]) -> list[dict]:
+    """Correct sentences that speak another person's event as the listener's.
+
+    A sentence that names such an event in the second person without naming
+    its owner is rewritten in calendar_today (the one place the event
+    belongs) and removed from every other segment. The prompt rule alone did
+    not hold. Returns what was changed, for generation_meta; edits segments
+    in place."""
+    others = [(index, e) for index, e in enumerate(calendar_events or []) if not _calendar_event_is_listeners(e)]
+    if not others or not isinstance(segments, dict):
+        return []
+    corrections = []
+    for segment_id in list(segments.keys()):
+        text = _safe_string(segments.get(segment_id))
+        if not text:
+            continue
+        sentences = _SENTENCE_SPLIT_RE.split(text.strip())
+        kept = []
+        changed = False
+        rewritten_refs: set[str] = set()
+        previous_offended = False
+        for sentence in sentences:
+            if previous_offended and _FOLLOWUP_RE.match(sentence) and _SECOND_PERSON_RE.search(sentence):
+                # "That's the first thing on your calendar..." points back at
+                # the corrected sentence and repeats its error.
+                changed = True
+                corrections.append({"segment": segment_id, "event": corrections[-1]["event"], "action": "removed_followup"})
+                previous_offended = False
+                continue
+            previous_offended = False
+            offending = None
+            for index, event in others:
+                if not _sentence_mentions_event(sentence, event):
+                    continue
+                owner = _safe_string(event.get("owner_name"))
+                if owner and re.search(rf"\b{re.escape(owner)}\b", sentence, re.IGNORECASE):
+                    continue
+                if _SECOND_PERSON_RE.search(sentence):
+                    offending = (index, event)
+                    break
+            if not offending:
+                kept.append(sentence)
+                continue
+            previous_offended = True
+            index, event = offending
+            ref = _calendar_event_ref(index)
+            changed = True
+            if segment_id == "calendar_today" and ref not in rewritten_refs:
+                kept.append(_calendar_event_third_party_sentence(event))
+                rewritten_refs.add(ref)
+                corrections.append({"segment": segment_id, "event": ref, "action": "rewritten"})
+            else:
+                corrections.append({"segment": segment_id, "event": ref, "action": "removed"})
+        if changed:
+            segments[segment_id] = " ".join(kept).strip()
+    return corrections
+
+
 def _calendar_events_restated(segments: dict, calendar_events: list[dict]) -> list[str]:
     """Refs of calendar events spoken both in calendar_today and in
     practical_briefing. Each event should be said once."""
@@ -3437,7 +3718,9 @@ def _build_daily_feed_episode(uid: str, user_data: dict, now_utc: datetime | Non
     # Today's appointments for the spoken calendar segment. Same contract as
     # tasks: read-only, and any failure omits the segment silently.
     try:
-        calendar_events, calendar_omission_reason = _load_calendar_events(uid, user_data, local_now)
+        calendar_events, calendar_omission_reason = _load_calendar_events(
+            uid, user_data, local_now, people_by_email=(context_pack or {}).get("people_by_email"),
+        )
     except Exception as exc:
         print(f"[{uid}] Calendar unavailable: {exc}")
         calendar_events, calendar_omission_reason = [], "unexpected_calendar_exception"
@@ -3463,6 +3746,7 @@ def _build_daily_feed_episode(uid: str, user_data: dict, now_utc: datetime | Non
         if not calendar_events:
             # Nothing was offered, so anything here is invented.
             segments.pop("calendar_today", None)
+        calendar_ownership_corrections = _enforce_calendar_ownership(segments, calendar_events)
         greeting_enforced = False
         if not listening_estimate.get("known") and segments.get("opening"):
             segments["opening"], greeting_enforced = _ensure_neutral_greeting(segments["opening"], display_name)
@@ -3482,7 +3766,7 @@ def _build_daily_feed_episode(uid: str, user_data: dict, now_utc: datetime | Non
             for candidate in (
                 continuity_anchor,
                 _safe_string((overview_tasks or [{}])[0].get("title")),
-                _safe_string((calendar_events or [{}])[0].get("title")),
+                _safe_string(next((e for e in calendar_events or [] if _calendar_event_is_listeners(e)), {}).get("title")),
                 "A day of its own",
             ):
                 candidate = _clip_daily_feed_theme(candidate)
@@ -3535,6 +3819,11 @@ def _build_daily_feed_episode(uid: str, user_data: dict, now_utc: datetime | Non
             "threads_capped": sorted(capped_threads),
             "notes_dropped_stale": notes_dropped_stale,
             "calendar_people_offered": sum(len(e.get("people") or []) for e in calendar_events),
+            "calendar_owners_offered": {
+                kind: sum(1 for e in calendar_events if _safe_string(e.get("owner_kind") or CALENDAR_OWNER_LISTENER) == kind)
+                for kind in (CALENDAR_OWNER_LISTENER, CALENDAR_OWNER_OTHER, CALENDAR_OWNER_UNKNOWN)
+            },
+            "calendar_ownership_corrections": calendar_ownership_corrections,
             "calendar_restated_in_briefing": _calendar_events_restated(segments, calendar_events),
             # Spoken in the briefing at all, including when calendar_today was left empty.
             "calendar_named_in_briefing": _calendar_events_in_segment(segments, calendar_events, "practical_briefing"),
