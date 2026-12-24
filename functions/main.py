@@ -1180,15 +1180,15 @@ def _same_calendar_day(left: datetime | None, right: datetime | None) -> bool:
 
 
 def _user_is_founder(uid: str) -> bool:
-    user_doc = _get_db().collection("users").document(uid).get()
-    if not user_doc.exists:
+    if not uid:
         return False
-    email = str((user_doc.to_dict() or {}).get("email") or "").strip().lower()
+    try:
+        # The Firestore profile is editable by its owner under the old rules.
+        # Founder privilege must come from the Firebase Auth principal.
+        email = _safe_string(fb_auth.get_user(uid).email).lower()
+    except Exception:
+        return False
     return email in FOUNDER_METRICS_EMAILS
-
-
-def _email_is_founder(email: str | None) -> bool:
-    return _safe_string(email).lower() in FOUNDER_METRICS_EMAILS
 
 
 def _user_is_excluded_from_founder_metrics(user_data: dict) -> bool:
@@ -5030,7 +5030,7 @@ def setup_daily_feed():
         "daily_feed_timezone": _safe_timezone_name(user_data.get("daily_feed_timezone")),
         "daily_feed_publish_hour_local": _daily_feed_publish_hour(user_data),
         "daily_feed_status": _build_daily_feed_status(uid, user_data),
-        "daily_feed_can_regenerate": _email_is_founder(user_data.get("email")),
+        "daily_feed_can_regenerate": _user_is_founder(uid),
     })
 
 
@@ -5213,7 +5213,7 @@ def get_me():
     if data.get("daily_feed_token"):
         data["daily_feed_url"] = _daily_feed_url_for_token(_safe_string(data.get("daily_feed_token")))
     data["daily_feed_status"] = _build_daily_feed_status(uid, data)
-    data["daily_feed_can_regenerate"] = _email_is_founder(data.get("email"))
+    data["daily_feed_can_regenerate"] = _user_is_founder(uid)
     return jsonify(data)
 
 

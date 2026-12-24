@@ -1848,12 +1848,6 @@
         signInWithCustomToken,
         onAuthStateChanged,
       } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
-      import {
-        getFirestore,
-        doc,
-        getDoc,
-      } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
-
       const FIREBASE_MEASUREMENT_ID = "";
       const firebaseConfig = {
         apiKey: "AIzaSyAfnbEJrqWZPgxh_k61dl2D-DAEO4AbMoY",
@@ -1867,7 +1861,6 @@
 
       const app = initializeApp(firebaseConfig);
       const auth = getAuth(app);
-      const db = getFirestore(app);
       const analyticsPromise = FIREBASE_MEASUREMENT_ID
         ? isSupported()
             .then((supported) => (supported ? getAnalytics(app) : null))
@@ -1876,6 +1869,7 @@
       const isStaticLocalhost =
         window.location.hostname === "localhost" &&
         (window.location.port === "8000" || window.location.port === "8080");
+      const API = isStaticLocalhost ? "https://api-4hth6oktaa-uc.a.run.app" : "/api";
       const routes = {
         home: isStaticLocalhost ? "/index.html" : "/",
         setup: isStaticLocalhost ? "/setup.html" : "/setup",
@@ -1954,10 +1948,19 @@
       onAuthStateChanged(auth, async (user) => {
         if (!user) return;
         trackAnalytics("signed_in", { surface: "landing" });
-        const snap = await getDoc(doc(db, "users", user.uid));
-        const data = snap.exists() ? snap.data() : {};
-        window.location.href =
-          data.drive_connected && data.lane ? routes.today : routes.setup;
+        try {
+          const token = await user.getIdToken();
+          const response = await fetch(`${API}/me`, {
+            headers: { "Authorization": `Bearer ${token}` },
+          });
+          if (!response.ok) throw new Error(`Profile request failed (${response.status})`);
+          const data = await response.json();
+          window.location.href =
+            data.drive_connected && data.lane ? routes.today : routes.setup;
+        } catch (error) {
+          console.error("Could not load profile:", error);
+          showAuthMessage("Your profile could not be loaded. Please try again in a moment.");
+        }
       });
     </script>
   </body>
