@@ -9,8 +9,10 @@ docs/
 .claude/
 .vscode/
 mcp/node_modules/
+tests/firestore_rules/node_modules/
 mcp/dist/
 .venv/
+functions/.env*
 __pycache__/
 *.py[cod]
 slide-*.jpg

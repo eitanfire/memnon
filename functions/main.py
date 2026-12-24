@@ -237,11 +237,6 @@ DAILY_FEED_PREFETCH_WINDOW_MINUTES = 45
 # Fewer listening days than this and the estimate is "unknown".
 DAILY_FEED_LISTEN_MIN_DAYS = 3
 DAILY_FEED_ROUTE_BASE = f"{API_BASE}/feed"
-FOUNDER_METRICS_EMAILS = {
-    email.strip().lower()
-    for email in (os.environ.get("FOUNDER_METRICS_EMAILS", "eitanfire@gmail.com")).split(",")
-    if email.strip()
-}
 INNEDCO_RESEARCH = {
     "saved_dates": {
         "recording_ledger": "2026-06-18",
@@ -1180,15 +1175,16 @@ def _same_calendar_day(left: datetime | None, right: datetime | None) -> bool:
 
 
 def _user_is_founder(uid: str) -> bool:
-    user_doc = _get_db().collection("users").document(uid).get()
-    if not user_doc.exists:
+    if not uid:
         return False
-    email = str((user_doc.to_dict() or {}).get("email") or "").strip().lower()
-    return email in FOUNDER_METRICS_EMAILS
-
-
-def _email_is_founder(email: str | None) -> bool:
-    return _safe_string(email).lower() in FOUNDER_METRICS_EMAILS
+    # Auth verifies the UID before calling this function. The allowlist is
+    # server-held; neither Firestore nor Firebase Auth email can grant access.
+    allowed_uids = {
+        value.strip()
+        for value in os.environ.get("FOUNDER_AUTH_UIDS", "").split(",")
+        if value.strip()
+    }
+    return uid in allowed_uids
 
 
 def _user_is_excluded_from_founder_metrics(user_data: dict) -> bool:
@@ -5030,7 +5026,7 @@ def setup_daily_feed():
         "daily_feed_timezone": _safe_timezone_name(user_data.get("daily_feed_timezone")),
         "daily_feed_publish_hour_local": _daily_feed_publish_hour(user_data),
         "daily_feed_status": _build_daily_feed_status(uid, user_data),
-        "daily_feed_can_regenerate": _email_is_founder(user_data.get("email")),
+        "daily_feed_can_regenerate": _user_is_founder(uid),
     })
 
 
@@ -5213,7 +5209,7 @@ def get_me():
     if data.get("daily_feed_token"):
         data["daily_feed_url"] = _daily_feed_url_for_token(_safe_string(data.get("daily_feed_token")))
     data["daily_feed_status"] = _build_daily_feed_status(uid, data)
-    data["daily_feed_can_regenerate"] = _email_is_founder(data.get("email"))
+    data["daily_feed_can_regenerate"] = _user_is_founder(uid)
     return jsonify(data)
 
 
