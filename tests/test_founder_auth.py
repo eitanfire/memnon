@@ -1,6 +1,7 @@
 """Founder privilege and landing-page profile boundary tests."""
 
 import importlib.util
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -29,9 +30,14 @@ class FounderAuthTests(unittest.TestCase):
         cls.main = load_main_module()
 
     def setUp(self):
-        founder_emails = patch.object(self.main, "FOUNDER_METRICS_EMAILS", {"founder@example.test"})
-        founder_emails.start()
-        self.addCleanup(founder_emails.stop)
+        founder_uids = patch.dict(os.environ, {"FOUNDER_AUTH_UIDS": " founder-uid , backup-founder-uid "})
+        founder_uids.start()
+        self.addCleanup(founder_uids.stop)
+        legacy_emails = patch.object(
+            self.main, "FOUNDER_METRICS_EMAILS", {"founder@example.test"}, create=True
+        )
+        legacy_emails.start()
+        self.addCleanup(legacy_emails.stop)
 
     def founder_profile_db(self):
         db = MagicMock()
@@ -41,28 +47,35 @@ class FounderAuthTests(unittest.TestCase):
         )
         return db
 
-    def test_firestore_email_cannot_grant_founder_access(self):
-        # The Firestore document may have been altered by its owner.
+    def test_profile_or_auth_email_cannot_grant_founder_access(self):
+        # Both the Firestore profile and Firebase Auth email may change.
         with (
             patch.object(self.main, "_get_db", return_value=self.founder_profile_db()),
-            patch.object(self.main.fb_auth, "get_user", return_value=SimpleNamespace(email="teacher@example.com")),
+            patch.object(self.main.fb_auth, "get_user", return_value=SimpleNamespace(email="founder@example.test")),
         ):
             self.assertFalse(self.main._user_is_founder("teacher-uid"))
 
-    def test_founder_auth_identity_grants_access(self):
-        with patch.object(self.main.fb_auth, "get_user", return_value=SimpleNamespace(email="founder@example.test")):
+    def test_configured_founder_uid_grants_access_without_email_lookup(self):
+        with patch.object(self.main.fb_auth, "get_user", side_effect=AssertionError("unexpected Auth lookup")) as lookup:
             self.assertTrue(self.main._user_is_founder("founder-uid"))
+            self.assertTrue(self.main._user_is_founder("backup-founder-uid"))
+        lookup.assert_not_called()
 
-    def test_auth_lookup_failure_denies_access(self):
-        with patch.object(self.main.fb_auth, "get_user", side_effect=RuntimeError("auth unavailable")):
+    def test_missing_allowlist_denies_everyone(self):
+        with (
+            patch.dict(os.environ, {"FOUNDER_AUTH_UIDS": ""}),
+            patch.object(self.main.fb_auth, "get_user", return_value=SimpleNamespace(email="founder@example.test")),
+        ):
+            self.assertFalse(self.main._user_is_founder("founder-uid"))
             self.assertFalse(self.main._user_is_founder("teacher-uid"))
+        self.assertFalse(self.main._user_is_founder(""))
 
     def test_tampered_profile_cannot_open_founder_only_routes(self):
         client = self.main.flask_app.test_client()
         with (
             patch.object(self.main, "_verify_firebase_token", return_value="teacher-uid"),
             patch.object(self.main, "_get_db", return_value=self.founder_profile_db()),
-            patch.object(self.main.fb_auth, "get_user", return_value=SimpleNamespace(email="teacher@example.com")),
+            patch.object(self.main.fb_auth, "get_user", return_value=SimpleNamespace(email="founder@example.test")),
         ):
             for method, path in (
                 ("get", "/research-summary"),
@@ -74,7 +87,7 @@ class FounderAuthTests(unittest.TestCase):
                     response = getattr(client, method)(path)
                     self.assertEqual(response.status_code, 403)
 
-    def test_me_uses_auth_identity_for_flag_and_omits_oauth_token(self):
+    def test_me_uses_uid_allowlist_for_flag_and_omits_oauth_token(self):
         db = self.founder_profile_db()
         db.collection.return_value.document.return_value.get.return_value = SimpleNamespace(
             exists=True,
@@ -87,7 +100,7 @@ class FounderAuthTests(unittest.TestCase):
         with (
             patch.object(self.main, "_verify_firebase_token", return_value="teacher-uid"),
             patch.object(self.main, "_get_db", return_value=db),
-            patch.object(self.main.fb_auth, "get_user", return_value=SimpleNamespace(email="teacher@example.com")),
+            patch.object(self.main.fb_auth, "get_user", return_value=SimpleNamespace(email="founder@example.test")),
             patch.object(self.main, "_load_research_signals", return_value={}),
             patch.object(self.main, "_build_daily_feed_status", return_value={}),
         ):
@@ -97,7 +110,7 @@ class FounderAuthTests(unittest.TestCase):
         self.assertNotIn("google_drive_token", response.get_json())
         self.assertNotIn("synthetic-secret", response.get_data(as_text=True))
 
-    def test_me_founder_flag_uses_auth_identity_even_if_profile_email_differs(self):
+    def test_me_founder_flag_uses_uid_even_if_profile_email_differs(self):
         db = self.founder_profile_db()
         db.collection.return_value.document.return_value.get.return_value = SimpleNamespace(
             exists=True,
@@ -107,7 +120,7 @@ class FounderAuthTests(unittest.TestCase):
         with (
             patch.object(self.main, "_verify_firebase_token", return_value="founder-uid"),
             patch.object(self.main, "_get_db", return_value=db),
-            patch.object(self.main.fb_auth, "get_user", return_value=SimpleNamespace(email="founder@example.test")),
+            patch.object(self.main.fb_auth, "get_user", return_value=SimpleNamespace(email="teacher@example.test")),
             patch.object(self.main, "_load_research_signals", return_value={}),
             patch.object(self.main, "_build_daily_feed_status", return_value={}),
         ):

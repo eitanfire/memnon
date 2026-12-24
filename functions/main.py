@@ -237,11 +237,6 @@ DAILY_FEED_PREFETCH_WINDOW_MINUTES = 45
 # Fewer listening days than this and the estimate is "unknown".
 DAILY_FEED_LISTEN_MIN_DAYS = 3
 DAILY_FEED_ROUTE_BASE = f"{API_BASE}/feed"
-FOUNDER_METRICS_EMAILS = {
-    email.strip().lower()
-    for email in (os.environ.get("FOUNDER_METRICS_EMAILS", "eitanfire@gmail.com")).split(",")
-    if email.strip()
-}
 INNEDCO_RESEARCH = {
     "saved_dates": {
         "recording_ledger": "2026-06-18",
@@ -1182,13 +1177,14 @@ def _same_calendar_day(left: datetime | None, right: datetime | None) -> bool:
 def _user_is_founder(uid: str) -> bool:
     if not uid:
         return False
-    try:
-        # The Firestore profile is editable by its owner under the old rules.
-        # Founder privilege must come from the Firebase Auth principal.
-        email = _safe_string(fb_auth.get_user(uid).email).lower()
-    except Exception:
-        return False
-    return email in FOUNDER_METRICS_EMAILS
+    # Auth verifies the UID before calling this function. The allowlist is
+    # server-held; neither Firestore nor Firebase Auth email can grant access.
+    allowed_uids = {
+        value.strip()
+        for value in os.environ.get("FOUNDER_AUTH_UIDS", "").split(",")
+        if value.strip()
+    }
+    return uid in allowed_uids
 
 
 def _user_is_excluded_from_founder_metrics(user_data: dict) -> bool:
