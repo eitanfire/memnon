@@ -213,7 +213,7 @@ class DailyFeedSliceTests(unittest.TestCase):
                     "last_error": "",
                 },
             ),
-            patch.object(self.main, "_email_is_founder", return_value=True),
+            patch.object(self.main, "_user_is_founder", return_value=True),
             patch.object(self.main, "_log_usage_event") as log_usage,
         ):
             response = client.post("/daily-feed/setup", json={"enabled": True})
