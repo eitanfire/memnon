@@ -614,6 +614,19 @@ def transcribe_with_command(
         raise RuntimeError("The command backend produced an empty command.")
 
     result = run_subprocess(args)
+    fallback_model = transcription.get("fallback_model_path", "")
+    if (
+        fallback_model
+        and fallback_model != placeholders["model_path"]
+        and any("{model_path}" in piece for piece in template)
+        and result.returncode != 0
+    ):
+        # e.g. large-v3-turbo missing or out of memory: retry on base.en.
+        reason = (result.stderr.strip() or result.stdout.strip() or "failed")[-300:]
+        print(f"[transcribe] {Path(placeholders['model_path']).name or 'model'} failed ({reason}); "
+              f"falling back to {Path(fallback_model).name}")
+        placeholders["model_path"] = fallback_model
+        result = run_subprocess([piece.format(**placeholders) for piece in template])
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip() or result.stdout.strip() or "command backend failed")
 
@@ -701,11 +714,18 @@ def transcribe_with_openai_whisper(
         raise RuntimeError(f"OpenAI Whisper API error {exc.code}: {body_text}") from exc
 
 
+def segments_path(output_prefix: Path) -> Path:
+    return Path(f"{output_prefix}.json")
+
+
 def transcribe_audio(config: Dict[str, Any], source_path: Path) -> tuple[str, Path]:
     transcripts_dir = Path(config["runtime_dir"]) / "transcripts"
     transcripts_dir.mkdir(parents=True, exist_ok=True)
     output_prefix = transcripts_dir / source_path.stem
     backend = config["transcription"]["backend"]
+    # whisper.cpp -oj writes timestamped segments here for diarization; a
+    # leftover file from an earlier recording with the same name must not be reused.
+    segments_path(output_prefix).unlink(missing_ok=True)
 
     if backend == "whisper_cpp":
         transcript = transcribe_with_whisper_cpp(config, source_path, output_prefix)
@@ -722,6 +742,70 @@ def transcribe_audio(config: Dict[str, Any], source_path: Path) -> tuple[str, Pa
     transcript_path = unique_path(transcripts_dir / f"{source_path.stem}.txt")
     transcript_path.write_text(transcript + "\n", encoding="utf-8")
     return transcript, transcript_path
+
+
+def strip_spoken_label(segments: List[Dict[str, Any]], config: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Drop the spoken lane label ("Reflect. ...") from the start of the
+    timestamped segments, as detect_workflow did for the plain transcript.
+    Segments may be words, so try the first one to four of them."""
+    sentinel = "\u2063"
+    for count in range(1, min(4, len(segments)) + 1):
+        head = " ".join(seg["text"] for seg in segments[:count])
+        _lane, reason, stripped = detect_workflow(f"{head} {sentinel}", config)
+        if reason != "voice_label":
+            continue
+        rest = stripped[: -len(sentinel)].strip()
+        if not rest:
+            return segments[count:]
+        if count == 1:
+            return [{**segments[0], "text": rest}] + segments[1:]
+    return segments
+
+
+def maybe_diarize(
+    config: Dict[str, Any],
+    source_path: Path,
+    transcript_path: Path,
+    routing_reason: str,
+    status: Optional[Dict[str, str]] = None,
+) -> Optional[Any]:
+    """Speaker-labelled transcript (diarization.DiarizedTranscript) or None.
+
+    None keeps today's single-voice transcript; the reason is logged by the
+    diarization module and, when enabled diarization failed, a short reason
+    class lands in status["failure"]. Never raises."""
+    status = {} if status is None else status
+    try:
+        import diarization
+
+        if not diarization.settings(config).get("enabled"):
+            return None
+        prefix = Path(config["runtime_dir"]) / "transcripts" / source_path.stem
+        segments = diarization.whisper_segments(segments_path(prefix))
+        if routing_reason == "voice_label":
+            segments = strip_spoken_label(segments, config)
+        result = diarization.diarize_transcript(config, source_path, segments, status=status)
+        if result is not None:
+            transcript_path.write_text(result.text + "\n", encoding="utf-8")
+            diarization.write_sidecar(transcript_path, result.sidecar)
+        return result
+    except Exception as exc:  # pylint: disable=broad-except
+        status["failure"] = "error"
+        print(f"[diarization] failed for {source_path.name}: error: {type(exc).__name__}: {str(exc)[:200]}")
+        return None
+
+
+def speaker_frontmatter(config: Dict[str, Any], diarized: Optional[Any], failure: str = "") -> str:
+    """Extra frontmatter lines for a diarized note; for a failed attempt, the
+    reason class only; '' for a single-voice one."""
+    if diarized is None:
+        return f"\ndiarization: {yaml_quote(f'failed ({failure})')}" if failure else ""
+    owner = (config.get("diarization") or {}).get("owner_name", "Eitan")
+    return (
+        "\nspeakers: diarized"
+        f"\nspeaker_owner: {yaml_quote(owner)}"
+        f"\nspeaker_labels: {yaml_quote(', '.join(diarized.labels))}"
+    )
 
 
 # Per-lane AI summarization hints. Add entries matching your lane names in config.json
@@ -776,11 +860,24 @@ def ai_prompt(
         "- If there are no action items, return an empty array.\n"
         "- Tags must be grounded in the actual transcript content.\n"
         "- Tags should describe likely future retrieval, not every topic mentioned.\n"
-        "- Make the title specific but concise.\n\n"
+        "- Make the title specific but concise.\n"
+        f"{speaker_rule(transcript, config)}\n"
         f"{lane_block}"
         f"{preferred_tags_block}"
         "Transcript:\n"
         f"{transcript}\n"
+    )
+
+
+def speaker_rule(transcript: str, config: Optional[Dict[str, Any]]) -> str:
+    """Prompt rule for speaker-labelled transcripts; '' for single-voice ones."""
+    owner = ((config or {}).get("diarization") or {}).get("owner_name", "Eitan")
+    if not re.search(rf"^(?:{re.escape(owner)}|Speaker \d+): ", transcript, re.M):
+        return ""
+    return (
+        f"- The transcript is split into speaker turns. {owner} is the person these notes belong to; "
+        "\"Speaker N\" turns are other people. Attribute every statement to the speaker who said it. "
+        f"Family, relationships and personal facts from another speaker are about that speaker, never about {owner}.\n"
     )
 
 
@@ -924,6 +1021,7 @@ def build_note_content(
     ai_payload: Dict[str, Any],
     workflow: str = "default",
     routing_reason: str = "fallback",
+    speaker_meta: str = "",
 ) -> str:
     template_path = Path(config["note_template_path"])
     template = template_path.read_text(encoding="utf-8")
@@ -943,6 +1041,7 @@ def build_note_content(
         "transcript_backend": config["transcription"]["backend"],
         "ai_backend": ai_payload.get("ai_backend") or (config["ai"]["backend"] if config["ai"].get("enabled", True) else "disabled"),
         "ai_model": ai_payload.get("ai_model", ""),
+        "speaker_frontmatter": speaker_meta,
         "summary": ai_payload.get("summary", "") or "_No AI summary generated._",
         "action_items": format_action_items(ai_payload.get("action_items", [])),
         "suggested_tags_list": format_bullet_tags(ai_payload.get("suggested_tags", [])),
@@ -975,11 +1074,13 @@ def write_note(
     ai_payload: Dict[str, Any],
     workflow: str = "default",
     routing_reason: str = "fallback",
+    speaker_meta: str = "",
 ) -> Path:
     title = note_title(source_path, ai_payload)
     destination = note_destination(config, title, source_path)
     content = build_note_content(
-        config, source_path, archived_audio_path, transcript, ai_payload, workflow, routing_reason
+        config, source_path, archived_audio_path, transcript, ai_payload, workflow, routing_reason,
+        speaker_meta,
     )
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(content, encoding="utf-8")
@@ -1068,6 +1169,7 @@ def write_metadata(
     workflow: str,
     routing_reason: str,
     entry_id: str,
+    speaker_labels: Optional[List[str]] = None,
 ) -> Path:
     destination = metadata_destination(config, archived_audio_path)
     payload = {
@@ -1091,6 +1193,7 @@ def write_metadata(
         "summary": ai_payload.get("summary", ""),
         "action_items": ai_payload.get("action_items", []),
         "suggested_tags": ai_payload.get("suggested_tags", []),
+        "speaker_labels": speaker_labels or [],
     }
     write_json(destination, payload)
     return destination
@@ -2303,8 +2406,13 @@ def process_file(config: Dict[str, Any], source_path: Path, lane: str = "batch")
 
         workflow = "default"
         routing_reason = "fallback"
+        diarized = None
+        diarization_status: Dict[str, str] = {}
         if transcript:
             workflow, routing_reason, transcript = detect_workflow(transcript, config)
+            diarized = maybe_diarize(config, source_path, transcript_path, routing_reason, diarization_status)
+            if diarized is not None:
+                transcript = diarized.text
             ai_payload = run_ai(config, transcript, workflow)
         # Every AI call happens before anything is written or moved, so an
         # AllProvidersFailed from a lane action leaves the recording in raw/
@@ -2315,7 +2423,8 @@ def process_file(config: Dict[str, Any], source_path: Path, lane: str = "batch")
         title = note_title(source_path, ai_payload)
         archive_path = archive_destination(config, source_path, title=title)
         note_path = write_note(
-            config, source_path, archive_path, transcript, ai_payload, workflow, routing_reason
+            config, source_path, archive_path, transcript, ai_payload, workflow, routing_reason,
+            speaker_frontmatter(config, diarized, diarization_status.get("failure", "")),
         )
         # Capture all stat()-derived values before the move — the file will
         # not exist at source_path once move_to_archive() is called.
@@ -2351,6 +2460,7 @@ def process_file(config: Dict[str, Any], source_path: Path, lane: str = "batch")
             workflow=workflow,
             routing_reason=routing_reason,
             entry_id=entry_id,
+            speaker_labels=diarized.labels if diarized is not None else None,
         )
         maybe_run_orchestration(metadata_path, config)
         return ProcessResult(
@@ -2556,6 +2666,15 @@ def command_validate(args: argparse.Namespace) -> int:
     elif transcription["backend"] == "openai_whisper":
         has_key = bool(ai.get("api_key") or os.environ.get("OPENAI_API_KEY", ""))
         checks.append(("openai api_key (whisper)", has_key))
+
+    if (config.get("diarization") or {}).get("enabled"):
+        import diarization
+
+        dcfg = diarization.settings(config)
+        checks.append(("diarization HF token (env or keychain)", bool(diarization.hf_token(dcfg))))
+        checks.append(("diarization voiceprint", diarization.resolve(config, dcfg["voiceprint_path"]).exists()))
+        if dcfg["backend"] == "hf_space":
+            checks.append(("diarization space_url", bool(dcfg.get("space_url"))))
 
     if ai.get("enabled", True) and ai.get("backend") == "ollama_http":
         checks.append(("ollama model configured", ai.get("model") != "replace-with-installed-model"))
