@@ -1,13 +1,13 @@
 # Speaker diarization and whisper large-v3-turbo
 
 Ambient recordings hold several voices, but the pipeline used to transcribe
-them as one. A parent's "Jobe is my wife" (New Recording 54, 2026-08-22) was
-later read as the listener's household. With diarization on, a transcript
+them as one. Another speaker's "Sam is my wife" could
+later be read as the listener's household. With diarization on, a transcript
 reads:
 
     Eitan: Thanks for coming in today.
 
-    Speaker 1: Of course. Jobe is my wife, by the way.
+    Speaker 1: Of course. Sam is my wife, by the way.
 
 and only the `Eitan:` turns can feed the daily brief's people-and-household
 section (`src/context_pack.py`). The summarizer is told the same rule.
@@ -103,16 +103,18 @@ decodes uploads with ffmpeg too (`hf_space/packages.txt`).
    every voice is "Speaker N" — an unknown voice is never assumed to be you,
    so diarized notes contribute nothing to the people section.
 
-6. **Check it on New Recording 54** (does not touch the vault):
+6. **Check it on a long multi-speaker recording** (does not touch the vault).
+   Pick a phrase you know another speaker said:
 
        python3 scripts/diarization_sanity_check.py --config config.json \
-         --audio "<Voice Inbox>/processed/2026/08/reflections-on-montessori-education-and-community.m4a"
+         --audio /path/to/multi-speaker-recording.m4a --phrase "is my wife"
 
-   PASS means the "… is my wife" turn is not labelled as you. The phrase is
+   PASS means the turn with that phrase is not labelled as you. The phrase is
    matched over a sliding window of words across segment boundaries,
    ignoring case and punctuation and allowing one misheard word. For a DER
    number, hand-label a few minutes as RTTM and pass `--reference`. The same
-   check runs under pytest when `HF_TOKEN` and `MEMNON_SANITY_AUDIO` are set.
+   check runs under pytest when `HF_TOKEN`, `MEMNON_SANITY_AUDIO` and
+   `MEMNON_SANITY_PHRASE` are set.
 
 7. Restart the LaunchAgent so the new config is read.
 
@@ -137,7 +139,7 @@ summaries are not regenerated.
 ## Cost and speed
 
 - **Transcription stays local.** On this M1 (8 GB), the first 10 minutes of
-  New Recording 54 (2026-11-28): large-v3-turbo on Metal took 123 s (about
+  a long multi-speaker recording (2026-11-28): large-v3-turbo on Metal took 123 s (about
   4.9x real time), and base.en on CPU took 120 s. Turbo captured 1,070 words to
   base.en's 618, because base.en drops stretches of cross-talk. Same speed,
   much better coverage, so HF is not needed for transcription.

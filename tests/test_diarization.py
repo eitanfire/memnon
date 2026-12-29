@@ -21,7 +21,7 @@ KID = [0.1, 0.2, 0.97, 0.0]
 
 SEGMENTS = [
     {"start": 0.0, "end": 4.0, "text": "Thanks for coming in today."},
-    {"start": 4.2, "end": 7.0, "text": "Of course. Jobe is my wife, by the way."},
+    {"start": 4.2, "end": 7.0, "text": "Of course. Sam is my wife, by the way."},
     {"start": 7.1, "end": 9.0, "text": "She teaches upstairs."},
     {"start": 9.5, "end": 12.0, "text": "Nice to meet you both."},
 ]
@@ -47,7 +47,7 @@ class Base(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         (self.root / "runtime").mkdir()
-        self.audio = self.root / "New Recording 54.m4a"
+        self.audio = self.root / "Recording 1.m4a"
         self.audio.write_bytes(b"\0" * 8000)
         self.config = {
             "_config_dir": str(self.root),
@@ -123,7 +123,7 @@ class LabellingTests(Base):
         self.assertEqual(result.labels, ["Eitan", "Speaker 1"])
         self.assertEqual(result.text, (
             "Eitan: Thanks for coming in today.\n\n"
-            "Speaker 1: Of course. Jobe is my wife, by the way. She teaches upstairs.\n\n"
+            "Speaker 1: Of course. Sam is my wife, by the way. She teaches upstairs.\n\n"
             "Eitan: Nice to meet you both."
         ))
         speakers = {s["label"]: s for s in result.sidecar["speakers"]}
@@ -284,7 +284,7 @@ class HfSpaceClientTests(Base):
         self.assertEqual(args[args.index("-ac") + 1], "1")
         self.assertIn(WAV_BYTES, uploads[0])
         self.assertNotIn(b"\0" * 8000, uploads[0])  # the raw m4a bytes never go up
-        self.assertIn(b'filename="New Recording 54.wav"', uploads[0])
+        self.assertIn(b'filename="Recording 1.wav"', uploads[0])
         self.assertFalse(Path(args[-1]).exists())
 
     def test_temp_wav_removed_when_upload_fails(self):
@@ -313,7 +313,7 @@ class HfSpaceClientTests(Base):
                 result = dz.diarize_transcript(self.config, self.audio, SEGMENTS, token="t", status=status)
         self.assertIsNone(result)
         self.assertEqual(status, {"failure": "audio_conversion"})
-        self.assertIn("failed for New Recording 54.m4a: audio_conversion", printed.call_args[0][0])
+        self.assertIn("failed for Recording 1.m4a: audio_conversion", printed.call_args[0][0])
         self.assertEqual(list(Path(tempfile.gettempdir()).glob("memnon_diar_*.wav")), [])
 
 
@@ -370,19 +370,19 @@ class SanityCheckPhraseTests(unittest.TestCase):
         return out
 
     def test_phrase_split_across_word_segments(self):
-        segments = self.words(("Eitan", "Thanks for coming."), ("Speaker 1", "Of course, Jobe IS my Wife."))
+        segments = self.words(("Eitan", "Thanks for coming."), ("Speaker 1", "Of course, Sam IS my Wife."))
         self.assertEqual(set(self.sc.phrase_labels(segments, "is my wife")), {"Speaker 1"})
 
     def test_phrase_across_whisper_segment_boundary(self):
         segments = [
-            {"text": " Jobe is", "label": "Speaker 1"},
+            {"text": " Sam is", "label": "Speaker 1"},
             {"text": " my wife, by the way.", "label": "Speaker 1"},
             {"text": " Nice.", "label": "Eitan"},
         ]
         self.assertEqual(self.sc.phrase_labels(segments, "Is my wife"), ["Speaker 1", "Speaker 1"])
 
     def test_one_misheard_word_still_matches_but_unrelated_text_does_not(self):
-        segments = self.words(("Speaker 1", "Jobe is my life by the way"))
+        segments = self.words(("Speaker 1", "Sam is my life by the way"))
         self.assertEqual(set(self.sc.phrase_labels(segments, "is my wife")), {"Speaker 1"})
         self.assertEqual(self.sc.phrase_labels(self.words(("Eitan", "this is not it at all")), "is my wife"), [])
         self.assertEqual(self.sc.phrase_labels(segments, ""), [])
@@ -474,15 +474,15 @@ class PipelineTests(Base):
         self.assertIn("Plain single-voice transcript.", body)
 
     def test_ai_prompt_carries_speaker_rule_only_for_labelled_transcripts(self):
-        labelled = vp.ai_prompt("Eitan: Hi.\n\nSpeaker 1: Jobe is my wife.", 5, [], config=self.config)
+        labelled = vp.ai_prompt("Eitan: Hi.\n\nSpeaker 1: Sam is my wife.", 5, [], config=self.config)
         self.assertIn("never about Eitan", labelled)
-        plain = vp.ai_prompt("Jobe is my wife.", 5, [], config=self.config)
+        plain = vp.ai_prompt("Sam is my wife.", 5, [], config=self.config)
         self.assertNotIn("speaker turns", plain)
 
     def test_note_frontmatter_round_trips_into_context_pack(self):
         self.config["note_template_path"] = str(Path(vp.__file__).resolve().parents[1] / "templates" / "voice-note.md")
         content = vp.build_note_content(
-            self.config, self.audio, self.audio, "Eitan: Hi.\n\nSpeaker 1: Jobe is my wife.",
+            self.config, self.audio, self.audio, "Eitan: Hi.\n\nSpeaker 1: Sam is my wife.",
             {"title": "T", "summary": "s", "action_items": [], "suggested_tags": []},
             speaker_meta=vp.speaker_frontmatter(self.config, dz.DiarizedTranscript("", ["Eitan", "Speaker 1"], {})),
         )
@@ -504,13 +504,13 @@ class ContextPackSpeakerTests(unittest.TestCase):
         vault = Path(self.tmp.name) / "vault" / "Inbox" / "Voice"
         vault.mkdir(parents=True)
         write = lambda name, text: (vault / name).write_text(text, encoding="utf-8")
-        # Diarized ambient recording: a parent says "Jobe is my wife"; Eitan talks about his own family.
-        write("2026-08-22 rec54.md", note(
-            "2026-08-22T10:49:00-06:00", "Montessori pickup",
-            "## Summary\nA parent mentioned that Jobe is his wife.\n\n## Transcript\n"
-            "Eitan: My daughter Bayla loves the new classroom.\n\n"
-            "Speaker 1: Jobe is my wife, she teaches upstairs.\n\n"
-            "Eitan: Haley will pick her up today.\n",
+        # Diarized ambient recording: a parent says "Sam is my wife"; Eitan talks about his own family.
+        write("2026-08-24 pickup.md", note(
+            "2026-08-24T10:49:00-06:00", "School pickup",
+            "## Summary\nA parent mentioned that Sam is his wife.\n\n## Transcript\n"
+            "Eitan: My daughter Mia loves the new classroom.\n\n"
+            "Speaker 1: Sam is my wife, she teaches upstairs.\n\n"
+            "Eitan: Alex will pick her up today.\n",
             type="voice-note", routing_reason="keywords(2)", speakers="diarized",
             speaker_owner="\"Eitan\"", speaker_labels="\"Eitan, Speaker 1\""))
         # Diarized but Eitan never spoke: nothing from it.
@@ -527,7 +527,7 @@ class ContextPackSpeakerTests(unittest.TestCase):
         # Legacy lane-labelled memo: still a speaker source (summary).
         write("2026-08-19 solo.md", note(
             "2026-08-19T10:00:00-06:00", "Solo memo",
-            "## Summary\nEitan reflects on time with his wife Haley.\n",
+            "## Summary\nEitan reflects on time with his wife Alex.\n",
             type="voice-note", routing_reason="voice_label"))
         self.config = {"_config_dir": self.tmp.name, "runtime_dir": str(Path(self.tmp.name) / "runtime"),
                        "ai": {"api_key": "k"},
@@ -539,42 +539,44 @@ class ContextPackSpeakerTests(unittest.TestCase):
     def test_speaker_corpus_takes_only_the_owners_turns(self):
         cfg = cp.settings(self.config)
         text = cp.speaker_source_text(cp.load_vault(Path(self.tmp.name) / "vault"), cfg)
-        self.assertIn("My daughter Bayla loves the new classroom.", text)
-        self.assertIn("Haley will pick her up today.", text)
+        self.assertIn("My daughter Mia loves the new classroom.", text)
+        self.assertIn("Alex will pick her up today.", text)
         self.assertIn("own words from a recording with other speakers", text)
-        self.assertNotIn("Jobe", text)  # neither the other speaker's turn nor the mixed summary
+        self.assertNotIn("Sam", text)  # neither the other speaker's turn nor the mixed summary
         self.assertNotIn("Tom", text)
         self.assertNotIn("Overheard", text)
         self.assertNotIn("Dana", text)  # legacy ambient stays out
-        self.assertIn("wife Haley", text)  # legacy lane-labelled memo stays in
+        self.assertIn("wife Alex", text)  # legacy lane-labelled memo stays in
 
-    def test_jobe_line_never_reaches_the_people_model(self):
+    def test_other_speakers_line_never_reaches_the_people_model(self):
         prompts = []
 
         def fake_post(url, payload, headers):
             prompts.append(payload["messages"][0]["content"])
             return {"choices": [{"message": {"content": json.dumps({"people": [
-                {"name": "Bayla", "relationship": "daughter", "note": ""}]})}}]}
+                {"name": "Mia", "relationship": "daughter", "note": ""}]})}}]}
 
         pack = cp.build_and_upload(self.config, {}, now=NOW, post=fake_post, upload=lambda *a: None, dry_run=True)
         self.assertEqual(len(prompts), 1)
-        self.assertNotIn("Jobe", prompts[0])
+        self.assertNotIn("Sam", prompts[0])
         people = pack["markdown"].split("## People and household")[1].split("\n## ")[0]
-        self.assertIn("Bayla: the listener's daughter", people)
-        self.assertNotIn("Jobe", people)
+        self.assertIn("Mia: the listener's daughter", people)
+        self.assertNotIn("Sam", people)
 
 
-@unittest.skipUnless(os.environ.get("HF_TOKEN") and os.environ.get("MEMNON_SANITY_AUDIO"),
-                     "needs HF_TOKEN and MEMNON_SANITY_AUDIO (path to New Recording 54); see docs/diarization.md")
+@unittest.skipUnless(os.environ.get("HF_TOKEN") and os.environ.get("MEMNON_SANITY_AUDIO")
+                     and os.environ.get("MEMNON_SANITY_PHRASE"),
+                     "needs HF_TOKEN, MEMNON_SANITY_AUDIO (a multi-speaker recording) and MEMNON_SANITY_PHRASE "
+                     "(words another speaker said); see docs/diarization.md")
 class RealRecordingSanityTest(unittest.TestCase):
-    """Live check: the 'is my wife' line in New Recording 54 must not be the owner's."""
+    """Live check: the line with MEMNON_SANITY_PHRASE must not be the owner's."""
 
-    def test_recording_54(self):
+    def test_multi_speaker_recording(self):
         root = Path(__file__).resolve().parents[1]
         result = subprocess.run(
             [sys.executable, str(root / "scripts" / "diarization_sanity_check.py"),
              "--config", os.environ.get("MEMNON_CONFIG", str(root / "config.json")),
-             "--audio", os.environ["MEMNON_SANITY_AUDIO"]],
+             "--audio", os.environ["MEMNON_SANITY_AUDIO"], "--phrase", os.environ["MEMNON_SANITY_PHRASE"]],
             capture_output=True, text=True, check=False,
         )
         self.assertEqual(result.returncode, 0, result.stdout[-2000:] + result.stderr[-2000:])

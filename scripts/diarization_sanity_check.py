@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Sanity-check diarization on one real recording (default target: the
-2026-08-22 "New Recording 54", where a parent's "... is my wife" was later
-read as the listener's household).
+"""Sanity-check diarization on one real multi-speaker recording, using a
+phrase you know another speaker said (e.g. "is my wife"): that line must
+not be attributed to the owner.
 
 Runs the configured whisper.cpp model + diarization backend into a scratch
 runtime dir (the vault and runtime/ are not touched), then reports:
@@ -12,8 +12,8 @@ runtime dir (the vault and runtime/ are not touched), then reports:
   - DER against a hand-made reference RTTM, if --reference is given
 
     python3 scripts/diarization_sanity_check.py --config config.json \\
-        --audio ~/path/to/reflections-on-montessori-education-and-community.m4a \\
-        [--phrase "is my wife"] [--reference rec54.rttm] [--out /tmp/rec54-check]
+        --audio /path/to/multi-speaker-recording.m4a --phrase "is my wife" \\
+        [--reference recording.rttm] [--out /tmp/diarization-check]
 
 Needs an HF token (docs/diarization.md). Exit code 0 = pass, 1 = fail,
 2 = could not run.
@@ -62,7 +62,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--config", required=True)
     parser.add_argument("--audio", required=True, type=Path)
-    parser.add_argument("--phrase", default="is my wife")
+    parser.add_argument("--phrase", required=True, help="Words another speaker (not the owner) said.")
     parser.add_argument("--reference", type=Path, help="Reference RTTM for a DER score.")
     parser.add_argument("--out", type=Path, help="Keep the scratch transcript + sidecar here.")
     args = parser.parse_args()

@@ -1,7 +1,7 @@
 """Speaker diarization: who said what in a recording.
 
 Ambient recordings hold more than one voice, and a single-voice transcript
-lets another speaker's life be retold as the listener's ("Jobe is my wife",
+lets another speaker's life be retold as the listener's ("Sam is my wife",
 said by a parent, read later as the listener's household). This module adds
 speaker turns to a whisper transcript:
 
