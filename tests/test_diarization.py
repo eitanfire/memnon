@@ -81,6 +81,7 @@ class TokenAndFallbackTests(Base):
         self.assertIsNone(result)
         self.assertEqual(called, [])
         self.assertIn("no Hugging Face token", printed.call_args[0][0])
+        self.assertIn("no_token", printed.call_args[0][0])
 
     def test_disabled_or_no_timestamps_or_backend_error_falls_back(self):
         self.config["diarization"]["enabled"] = False
@@ -217,7 +218,32 @@ class BackfillTests(unittest.TestCase):
         self.assertNotIn("old text", body)
 
 
+WAV_BYTES = b"RIFF\x24\x00\x00\x00WAVEfmt fake-16k-mono"
+
+
+def fake_ffmpeg(seen=None, returncode=0):
+    """Stands in for subprocess.run(ffmpeg ...): writes WAV_BYTES to the output path."""
+    def run(args, **_kwargs):
+        if seen is not None:
+            seen.append(list(args))
+        if returncode == 0:
+            Path(args[-1]).write_bytes(WAV_BYTES)
+        return subprocess.CompletedProcess(args, returncode, stdout="", stderr="" if returncode == 0 else "bad input")
+    return run
+
+
 class HfSpaceClientTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.ffmpeg_calls = []
+        patches = [
+            patch.object(dz, "_ffmpeg", return_value="/usr/bin/ffmpeg"),
+            patch.object(dz.subprocess, "run", side_effect=fake_ffmpeg(self.ffmpeg_calls)),
+        ]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+
     def test_gradio_http_flow(self):
         calls = []
 
@@ -238,6 +264,128 @@ class HfSpaceClientTests(Base):
                                                  "https://x.hf.space/gradio_api/call/diarize",
                                                  "https://x.hf.space/gradio_api/call/diarize/e1"])
         self.assertTrue(all(t == "tok" for _, t in calls))
+
+    def test_m4a_is_uploaded_as_16k_mono_wav_and_temp_file_removed(self):
+        uploads = []
+
+        def http(url, token, data=None, content_type="", timeout=0):
+            if url.endswith("/upload"):
+                uploads.append(data)
+                return b'["/tmp/gradio/abc/a.wav"]'
+            if url.endswith("/call/diarize"):
+                return b'{"event_id": "e1"}'
+            payload = {"model": "m", "turns": TURNS, "embeddings": {}}
+            return f"event: complete\ndata: {json.dumps([payload])}\n".encode()
+
+        dz.diarize_hf_space(dz.settings(self.config), self.audio, "tok", http=http)
+        args = self.ffmpeg_calls[0]
+        self.assertEqual(args[args.index("-i") + 1], str(self.audio))
+        self.assertEqual(args[args.index("-ar") + 1], "16000")
+        self.assertEqual(args[args.index("-ac") + 1], "1")
+        self.assertIn(WAV_BYTES, uploads[0])
+        self.assertNotIn(b"\0" * 8000, uploads[0])  # the raw m4a bytes never go up
+        self.assertIn(b'filename="New Recording 54.wav"', uploads[0])
+        self.assertFalse(Path(args[-1]).exists())
+
+    def test_temp_wav_removed_when_upload_fails(self):
+        def http(url, *_a, **_k):
+            raise dz.urllib.error.HTTPError(url, 503, "busy", {}, None)
+
+        with self.assertRaises(dz.urllib.error.HTTPError):
+            dz.diarize_hf_space(dz.settings(self.config), self.audio, "tok", http=http)
+        self.assertFalse(Path(self.ffmpeg_calls[0][-1]).exists())
+
+    def test_endpoint_also_gets_wav(self):
+        sent = []
+
+        def http(url, token, data=None, content_type="", timeout=0):
+            sent.append(data)
+            return json.dumps({"turns": TURNS}).encode()
+
+        self.config["diarization"]["endpoint_url"] = "https://e.endpoints.hf"
+        dz.diarize_hf_endpoint(dz.settings(self.config), self.audio, "tok", http=http)
+        self.assertEqual(sent, [WAV_BYTES])
+
+    def test_ffmpeg_failure_is_a_loud_audio_conversion_failure(self):
+        with patch.object(dz.subprocess, "run", side_effect=fake_ffmpeg(returncode=1)):
+            status = {}
+            with patch("builtins.print") as printed:
+                result = dz.diarize_transcript(self.config, self.audio, SEGMENTS, token="t", status=status)
+        self.assertIsNone(result)
+        self.assertEqual(status, {"failure": "audio_conversion"})
+        self.assertIn("failed for New Recording 54.m4a: audio_conversion", printed.call_args[0][0])
+        self.assertEqual(list(Path(tempfile.gettempdir()).glob("memnon_diar_*.wav")), [])
+
+
+class FailureReportingTests(Base):
+    def test_reason_classes(self):
+        http_error = dz.urllib.error.HTTPError("u", 429, "quota", {}, None)
+        cases = [
+            (http_error, "http_429"),
+            (dz.urllib.error.URLError("nodename nor servname provided"), "network"),
+            (dz.urllib.error.URLError(TimeoutError("timed out")), "timeout"),
+            (TimeoutError("timed out"), "timeout"),
+            (RuntimeError("Space returned an error: GPU quota exceeded"), "space_error"),
+            (KeyError("event_id"), "bad_response"),
+            (RuntimeError("Space stream ended without a result"), "backend_error"),
+        ]
+        for exc, expected in cases:
+            self.assertEqual(dz.failure_class(exc), expected, exc)
+
+    def test_backend_failure_sets_status_and_logs_one_line(self):
+        def broken(*_a):
+            raise RuntimeError("Space returned an error: ZeroGPU quota exceeded")
+
+        status = {}
+        with patch("builtins.print") as printed:
+            self.assertIsNone(dz.diarize_transcript(self.config, self.audio, SEGMENTS, runner=broken,
+                                                    token="t", status=status))
+        self.assertEqual(status, {"failure": "space_error"})
+        self.assertEqual(printed.call_count, 1)
+
+    def test_disabled_sets_no_failure(self):
+        self.config["diarization"]["enabled"] = False
+        status = {}
+        self.assertIsNone(dz.diarize_transcript(self.config, self.audio, SEGMENTS, runner=fake_runner(),
+                                                token="t", status=status))
+        self.assertEqual(status, {})
+
+    def test_frontmatter_records_reason_class_only(self):
+        self.assertEqual(vp.speaker_frontmatter(self.config, None), "")
+        self.assertEqual(vp.speaker_frontmatter(self.config, None, "http_503"),
+                         '\ndiarization: "failed (http_503)"')
+
+
+class SanityCheckPhraseTests(unittest.TestCase):
+    def setUp(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+        import diarization_sanity_check as sc
+        self.sc = sc
+
+    def words(self, *spoken):
+        """Word-level segments as whisper -ojf gives them: leading spaces, punctuation glued on."""
+        out = []
+        for label, text in spoken:
+            out.extend({"text": w, "label": label} for w in text.split())
+        return out
+
+    def test_phrase_split_across_word_segments(self):
+        segments = self.words(("Eitan", "Thanks for coming."), ("Speaker 1", "Of course, Jobe IS my Wife."))
+        self.assertEqual(set(self.sc.phrase_labels(segments, "is my wife")), {"Speaker 1"})
+
+    def test_phrase_across_whisper_segment_boundary(self):
+        segments = [
+            {"text": " Jobe is", "label": "Speaker 1"},
+            {"text": " my wife, by the way.", "label": "Speaker 1"},
+            {"text": " Nice.", "label": "Eitan"},
+        ]
+        self.assertEqual(self.sc.phrase_labels(segments, "Is my wife"), ["Speaker 1", "Speaker 1"])
+
+    def test_one_misheard_word_still_matches_but_unrelated_text_does_not(self):
+        segments = self.words(("Speaker 1", "Jobe is my life by the way"))
+        self.assertEqual(set(self.sc.phrase_labels(segments, "is my wife")), {"Speaker 1"})
+        self.assertEqual(self.sc.phrase_labels(self.words(("Eitan", "this is not it at all")), "is my wife"), [])
+        self.assertEqual(self.sc.phrase_labels(segments, ""), [])
 
 
 class PipelineTests(Base):
@@ -309,7 +457,21 @@ class PipelineTests(Base):
 
     def test_maybe_diarize_without_token_returns_none(self):
         with patch.object(dz, "hf_token", lambda cfg: ""), patch("builtins.print"):
-            self.assertIsNone(vp.maybe_diarize(self.config, self.audio, self.root / "t.txt", "fallback"))
+            status = {}
+            self.assertIsNone(vp.maybe_diarize(self.config, self.audio, self.root / "t.txt", "fallback", status))
+        self.assertEqual(status, {"failure": "no_token"})
+
+    def test_failed_diarization_note_keeps_plain_transcript_and_records_reason(self):
+        self.config["note_template_path"] = str(Path(vp.__file__).resolve().parents[1] / "templates" / "voice-note.md")
+        content = vp.build_note_content(
+            self.config, self.audio, self.audio, "Plain single-voice transcript.",
+            {"title": "T", "summary": "s", "action_items": [], "suggested_tags": []},
+            speaker_meta=vp.speaker_frontmatter(self.config, None, "space_error"),
+        )
+        meta, body = cp.parse_frontmatter(content)
+        self.assertEqual(meta["diarization"], "failed (space_error)")
+        self.assertNotIn("speakers", meta)
+        self.assertIn("Plain single-voice transcript.", body)
 
     def test_ai_prompt_carries_speaker_rule_only_for_labelled_transcripts(self):
         labelled = vp.ai_prompt("Eitan: Hi.\n\nSpeaker 1: Jobe is my wife.", 5, [], config=self.config)

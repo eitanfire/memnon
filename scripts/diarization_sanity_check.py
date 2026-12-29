@@ -34,13 +34,28 @@ import voice_pipeline as vp  # noqa: E402
 
 
 def _norm(text: str) -> str:
-    return re.sub(r"[^a-z0-9 ]+", "", text.lower())
+    return " ".join(re.sub(r"[^a-z0-9']+", " ", text.lower().replace("\u2019", "'")).split())
 
 
-def phrase_labels(segments: list[dict], phrase: str) -> list[str]:
-    """Labels of the segments whose text contains `phrase` (case/punctuation-insensitive)."""
-    target = _norm(phrase)
-    return [s.get("label", "") for s in segments if target and target in _norm(s.get("text", ""))]
+def phrase_labels(segments: list[dict], phrase: str, max_typos: int = 1) -> list[str]:
+    """Labels of the segments that `phrase` falls in, matched over a sliding
+    window of words across segment boundaries (with -ojf, segments are single
+    words), ignoring case and punctuation and allowing `max_typos` word-level
+    differences for whisper mishearings."""
+    target = _norm(phrase).split()
+    if not target:
+        return []
+    words: list[tuple[str, int]] = []  # (word, index of its segment)
+    for index, segment in enumerate(segments):
+        words.extend((word, index) for word in _norm(segment.get("text", "")).split())
+    hits: list[int] = []
+    width = len(target)
+    for start in range(len(words) - width + 1):
+        window = words[start:start + width]
+        misses = sum(a != b for (a, _i), b in zip(window, target))
+        if misses <= min(max_typos, width // 3):
+            hits.extend(i for _w, i in window)
+    return [segments[i].get("label", "") for i in dict.fromkeys(hits)]
 
 
 def main() -> int:
@@ -76,7 +91,7 @@ def main() -> int:
     passed = True
     labels = phrase_labels(sidecar["segments"], args.phrase)
     if not labels:
-        print(f"phrase not found in the transcript; cannot check attribution")
+        print("phrase not found in the transcript; cannot check attribution")
         passed = False
     else:
         owner_hits = [label for label in labels if label == cfg["owner_name"]]

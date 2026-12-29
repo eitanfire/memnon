@@ -23,11 +23,19 @@ section (`src/context_pack.py`). The summarizer is told the same rule.
 | Note frontmatter `speakers: diarized`, `speaker_owner`, `speaker_labels` | `templates/voice-note.md` | vault |
 | Owner-only turns into the people corpus | `src/context_pack.py` | this Mac |
 
-Nothing here is fatal. With no token, no Space, no timestamps (OpenAI
-backend) or a failed call, the log says why
-(`[diarization] skipped for <file>: <reason>`) and the note is written
-single-voice exactly as before. Old, unlabelled notes are read exactly as
-before too.
+Nothing here is fatal. With diarization enabled but no token, no
+timestamps (OpenAI backend) or a failed call, the log says why in one line
+(`[diarization] failed for <file>: <reason class>: <detail>`), the note is
+written single-voice as before, and its frontmatter records the reason
+class only: `diarization: "failed (http_503)"`. Classes: `no_token`,
+`no_timestamps`, `audio_conversion`, `http_<code>`, `timeout`, `network`,
+`space_error`, `bad_response`, `no_speech`, `backend_error`, `error`.
+Old, unlabelled notes are read exactly as before too.
+
+Audio is converted to 16 kHz mono WAV with ffmpeg (temp file, removed
+afterwards) before it goes to any backend: pyannote 4 rejects iPhone m4a
+whose container duration disagrees with the decoded samples. The Space
+decodes uploads with ffmpeg too (`hf_space/packages.txt`).
 
 ## Setup (once)
 
@@ -100,7 +108,9 @@ before too.
        python3 scripts/diarization_sanity_check.py --config config.json \
          --audio "<Voice Inbox>/processed/2026/08/reflections-on-montessori-education-and-community.m4a"
 
-   PASS means the "… is my wife" turn is not labelled as you. For a DER
+   PASS means the "… is my wife" turn is not labelled as you. The phrase is
+   matched over a sliding window of words across segment boundaries,
+   ignoring case and punctuation and allowing one misheard word. For a DER
    number, hand-label a few minutes as RTTM and pass `--reference`. The same
    check runs under pytest when `HF_TOKEN` and `MEMNON_SANITY_AUDIO` are set.
 

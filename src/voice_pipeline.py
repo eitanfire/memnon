@@ -767,11 +767,14 @@ def maybe_diarize(
     source_path: Path,
     transcript_path: Path,
     routing_reason: str,
+    status: Optional[Dict[str, str]] = None,
 ) -> Optional[Any]:
     """Speaker-labelled transcript (diarization.DiarizedTranscript) or None.
 
     None keeps today's single-voice transcript; the reason is logged by the
-    diarization module. Never raises."""
+    diarization module and, when enabled diarization failed, a short reason
+    class lands in status["failure"]. Never raises."""
+    status = {} if status is None else status
     try:
         import diarization
 
@@ -781,20 +784,22 @@ def maybe_diarize(
         segments = diarization.whisper_segments(segments_path(prefix))
         if routing_reason == "voice_label":
             segments = strip_spoken_label(segments, config)
-        result = diarization.diarize_transcript(config, source_path, segments)
+        result = diarization.diarize_transcript(config, source_path, segments, status=status)
         if result is not None:
             transcript_path.write_text(result.text + "\n", encoding="utf-8")
             diarization.write_sidecar(transcript_path, result.sidecar)
         return result
     except Exception as exc:  # pylint: disable=broad-except
-        print(f"[diarization] skipped for {source_path.name}: {exc}")
+        status["failure"] = "error"
+        print(f"[diarization] failed for {source_path.name}: error: {type(exc).__name__}: {str(exc)[:200]}")
         return None
 
 
-def speaker_frontmatter(config: Dict[str, Any], diarized: Optional[Any]) -> str:
-    """Extra frontmatter lines for a diarized note; '' for a single-voice one."""
+def speaker_frontmatter(config: Dict[str, Any], diarized: Optional[Any], failure: str = "") -> str:
+    """Extra frontmatter lines for a diarized note; for a failed attempt, the
+    reason class only; '' for a single-voice one."""
     if diarized is None:
-        return ""
+        return f"\ndiarization: {yaml_quote(f'failed ({failure})')}" if failure else ""
     owner = (config.get("diarization") or {}).get("owner_name", "Eitan")
     return (
         "\nspeakers: diarized"
@@ -2402,9 +2407,10 @@ def process_file(config: Dict[str, Any], source_path: Path, lane: str = "batch")
         workflow = "default"
         routing_reason = "fallback"
         diarized = None
+        diarization_status: Dict[str, str] = {}
         if transcript:
             workflow, routing_reason, transcript = detect_workflow(transcript, config)
-            diarized = maybe_diarize(config, source_path, transcript_path, routing_reason)
+            diarized = maybe_diarize(config, source_path, transcript_path, routing_reason, diarization_status)
             if diarized is not None:
                 transcript = diarized.text
             ai_payload = run_ai(config, transcript, workflow)
@@ -2418,7 +2424,7 @@ def process_file(config: Dict[str, Any], source_path: Path, lane: str = "batch")
         archive_path = archive_destination(config, source_path, title=title)
         note_path = write_note(
             config, source_path, archive_path, transcript, ai_payload, workflow, routing_reason,
-            speaker_frontmatter(config, diarized),
+            speaker_frontmatter(config, diarized, diarization_status.get("failure", "")),
         )
         # Capture all stat()-derived values before the move — the file will
         # not exist at source_path once move_to_archive() is called.

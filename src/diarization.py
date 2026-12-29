@@ -36,18 +36,22 @@ keeps the single-voice transcript, as before.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import os
 import re
+import shutil
+import socket
 import subprocess
+import tempfile
 import time
 import urllib.error
 import urllib.request
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 DEFAULTS: Dict[str, Any] = {
     "enabled": False,
@@ -310,6 +314,45 @@ def owner_text(transcript: str, owner_name: str, labels: Optional[List[str]] = N
     return "\n\n".join(text for speaker, text in parse_turns(transcript, labels) if speaker == owner_name)
 
 
+# ── Audio ────────────────────────────────────────────────────────────────────
+
+def _ffmpeg() -> str:
+    for candidate in ("/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"):
+        if Path(candidate).exists():
+            return candidate
+    return shutil.which("ffmpeg") or ""
+
+
+@contextlib.contextmanager
+def wav_copy(audio_path: Path, run: Optional[Callable[..., Any]] = None) -> Iterator[Path]:
+    """A 16 kHz mono WAV copy of `audio_path` in a temp file, removed on exit.
+
+    pyannote 4 decodes uploads itself and rejects iPhone m4a whose container
+    duration disagrees with the decoded samples ("resulted in 477888 samples
+    instead of 480000"), so every backend gets plain PCM instead."""
+    ffmpeg = _ffmpeg()
+    if not ffmpeg:
+        raise AudioConversionError("ffmpeg not found")
+    handle, raw = tempfile.mkstemp(prefix="memnon_diar_", suffix=".wav")
+    os.close(handle)
+    wav = Path(raw)
+    try:
+        result = (run or subprocess.run)(
+            [ffmpeg, "-nostdin", "-y", "-loglevel", "error", "-i", str(audio_path),
+             "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", "-f", "wav", str(wav)],
+            capture_output=True, text=True, check=False,
+        )
+        if result.returncode != 0 or not wav.exists() or wav.stat().st_size == 0:
+            raise AudioConversionError(f"ffmpeg failed: {(result.stderr or '').strip()[-200:]}")
+        yield wav
+    finally:
+        wav.unlink(missing_ok=True)
+
+
+class AudioConversionError(RuntimeError):
+    pass
+
+
 # ── Backends ─────────────────────────────────────────────────────────────────
 
 def _multipart(field_name: str, filename: str, data: bytes) -> Tuple[bytes, str]:
@@ -338,7 +381,8 @@ def diarize_hf_space(cfg: Dict[str, Any], audio_path: Path, token: str, http: Ca
     if not base:
         raise RuntimeError("diarization.space_url is not set")
     timeout = int(cfg["timeout_seconds"])
-    body, content_type = _multipart("files", audio_path.name, audio_path.read_bytes())
+    with wav_copy(audio_path) as wav:
+        body, content_type = _multipart("files", f"{audio_path.stem}.wav", wav.read_bytes())
     uploaded = json.loads(http(f"{base}/gradio_api/upload", token, body, content_type, timeout))
     file_data = {"path": uploaded[0], "meta": {"_type": "gradio.FileData"}}
     started = json.loads(http(
@@ -364,7 +408,9 @@ def diarize_hf_endpoint(cfg: Dict[str, Any], audio_path: Path, token: str, http:
     url = str(cfg.get("endpoint_url") or "")
     if not url:
         raise RuntimeError("diarization.endpoint_url is not set")
-    raw = http(url, token, audio_path.read_bytes(), "application/octet-stream", int(cfg["timeout_seconds"]))
+    with wav_copy(audio_path) as wav:
+        audio = wav.read_bytes()
+    raw = http(url, token, audio, "application/octet-stream", int(cfg["timeout_seconds"]))
     return Diarization.from_payload(json.loads(raw))
 
 
@@ -375,7 +421,8 @@ def diarize_local(cfg: Dict[str, Any], audio_path: Path, token: str) -> Diarizat
     except ImportError as exc:
         raise RuntimeError("pyannote.audio is not installed") from exc
     pipeline = Pipeline.from_pretrained(cfg["model"], token=token)
-    output = pipeline(str(audio_path))
+    with wav_copy(audio_path) as wav:
+        output = pipeline(str(wav))
     annotation = getattr(output, "exclusive_speaker_diarization", None) or getattr(output, "speaker_diarization", output)
     labels = list(annotation.labels())
     turns = [
@@ -413,6 +460,24 @@ class DiarizedTranscript:
     sidecar: Dict[str, Any]
 
 
+def failure_class(exc: BaseException) -> str:
+    """A short, text-free reason for a failed backend call, for logs and the
+    note's frontmatter (`diarization: failed (<class>)`)."""
+    if isinstance(exc, AudioConversionError):
+        return "audio_conversion"
+    if isinstance(exc, urllib.error.HTTPError):
+        return f"http_{exc.code}"
+    if isinstance(exc, (socket.timeout, TimeoutError)) or "timed out" in str(exc).lower():
+        return "timeout"
+    if isinstance(exc, urllib.error.URLError):
+        return "network"
+    if isinstance(exc, RuntimeError) and str(exc).startswith("Space returned an error"):
+        return "space_error"
+    if isinstance(exc, (ValueError, KeyError, IndexError)):
+        return "bad_response"
+    return "backend_error"
+
+
 def unavailable_reason(cfg: Dict[str, Any], token: str) -> str:
     """Why diarization cannot run right now, or '' when it can."""
     if not cfg.get("enabled"):
@@ -428,28 +493,36 @@ def diarize_transcript(
     segments: List[Dict[str, Any]],
     runner: Optional[Callable[[Dict[str, Any], Path, str], Diarization]] = None,
     token: Optional[str] = None,
+    status: Optional[Dict[str, str]] = None,
 ) -> Optional[DiarizedTranscript]:
     """Labelled transcript for `audio_path`, or None (reason logged) so the
-    caller keeps the plain single-voice transcript."""
+    caller keeps the plain single-voice transcript. When diarization is
+    enabled but fails, status["failure"] gets a short reason class."""
+    status = {} if status is None else status
     cfg = settings(config)
     if not cfg.get("enabled"):
         return None
     token = hf_token(cfg) if token is None else token
-    reason = unavailable_reason(cfg, token)
-    if not reason and not segments:
-        reason = "transcript has no timestamps (needs whisper.cpp -oj output)"
-    if reason:
-        log(f"skipped for {audio_path.name}: {reason}")
+
+    def failed(reason_class: str, detail: str) -> None:
+        status["failure"] = reason_class
+        log(f"failed for {audio_path.name}: {reason_class}: {detail}")
+
+    if unavailable_reason(cfg, token):
+        failed("no_token", unavailable_reason(cfg, token))
+        return None
+    if not segments:
+        failed("no_timestamps", "transcript has no timestamps (needs whisper.cpp -oj output)")
         return None
 
     started = time.monotonic()
     try:
         diarization = (runner or run_backend)(cfg, audio_path, token)
     except (RuntimeError, OSError, ValueError, KeyError, IndexError, urllib.error.URLError) as exc:
-        log(f"skipped for {audio_path.name}: {cfg['backend']} failed: {str(exc)[:200]}")
+        failed(failure_class(exc), f"{cfg['backend']}: {str(exc)[:200]}")
         return None
     if not diarization.turns:
-        log(f"skipped for {audio_path.name}: no speech turns returned")
+        failed("no_speech", "no speech turns returned")
         return None
     elapsed = time.monotonic() - started
 
