@@ -281,11 +281,11 @@ class BriefContinuityTests(unittest.TestCase):
     def test_calendar_people_are_offered_with_their_event(self):
         events = [{
             "id": "e1", "title": "Coffee", "start": "2026-11-27T09:00:00-07:00", "end": "", "all_day": False,
-            "location": "", "calendar": "", "people": ["Dave Smith", "Krista"],
+            "location": "", "calendar": "", "people": ["Ben Carter", "Lena"],
         }]
         with patch.object(self.main, "_load_calendar_events", return_value=(events, "")):
             episode, prompts, _ = self._generate(_keep_calendar_patch=True)
-        self.assertIn("Coffee — with Dave Smith, Krista", prompts[0])
+        self.assertIn("Coffee — with Ben Carter, Lena", prompts[0])
         self.assertIn("are the people the listener meets today", prompts[0])
         self.assertEqual(episode["generation_meta"]["calendar_people_offered"], 2)
 
@@ -295,9 +295,9 @@ class BriefContinuityTests(unittest.TestCase):
             {"email": "room@x.org", "displayName": "Room 214", "resource": True},
             {"email": "no@x.org", "displayName": "Declined Person", "responseStatus": "declined"},
             {"email": "bare@x.org"},
-            {"email": "dave@x.org", "displayName": "Dave"},
+            {"email": "ben@x.org", "displayName": "Ben"},
         ]})
-        self.assertEqual(people, ["Dave"])
+        self.assertEqual(people, ["Ben"])
 
     # ── (e) Point of view ────────────────────────────────────────────────────
 
@@ -342,7 +342,7 @@ class BriefContinuityTests(unittest.TestCase):
     # ── Context pack ─────────────────────────────────────────────────────────
 
     PACK = {
-        "markdown": "# Context pack\n\n## People and household\n- Haley: the listener's wife\n\n## Therapy: cross-session analysis\nBelief vs. action.",
+        "markdown": "# Context pack\n\n## People and household\n- Nora: the listener's wife\n\n## Therapy: cross-session analysis\nBelief vs. action.",
         "generated_at": "2026-11-27T10:00:00+00:00",
         "source_ids": ["people_household", "therapy_index"],
     }
@@ -369,7 +369,7 @@ class BriefContinuityTests(unittest.TestCase):
         episode, prompts, _ = self._generate(context_pack=(self.PACK, ""), model_result=model)
         prompt = prompts[0]
         self.assertIn("CONTEXT PACK: THE LISTENER'S OWN SECOND BRAIN", prompt)
-        self.assertIn("Haley: the listener's wife", prompt)
+        self.assertIn("Nora: the listener's wife", prompt)
         self.assertIn("Never quote session notes or the therapist verbatim", prompt)
         self.assertIn("Recent reflections lead", prompt)
         self.assertNotIn("Therapy material anchored yesterday's brief", prompt)
@@ -395,18 +395,18 @@ class BriefContinuityTests(unittest.TestCase):
     def test_context_pack_use_is_detected_when_the_model_under_reports(self):
         model = {**MODEL_RESULT, "context_pack_used": False, "segments": {
             **MODEL_RESULT["segments"],
-            "practical_briefing": "The consent forms are the thing, and Haley has the evening.",
+            "practical_briefing": "The consent forms are the thing, and Nora has the evening.",
         }}
         episode, _, _ = self._generate(context_pack=(self.PACK, ""), model_result=model)
         meta = episode["generation_meta"]["context_pack"]
         self.assertTrue(meta["applied"])
         self.assertFalse(meta["claimed_by_model"])
-        self.assertEqual(meta["terms_detected"], ["Haley"])
+        self.assertEqual(meta["terms_detected"], ["Nora"])
         self.assertIn("context_pack", episode["context_sources_used"])
 
     def test_names_also_in_the_reflections_do_not_count_as_pack_use(self):
-        notes = [{**RECENT_NOTE, "summary": "Haley picks up Bayla."}]
-        model = {**MODEL_RESULT, "segments": {**MODEL_RESULT["segments"], "practical_briefing": "Haley has pickup."}}
+        notes = [{**RECENT_NOTE, "summary": "Nora picks up Ivy."}]
+        model = {**MODEL_RESULT, "segments": {**MODEL_RESULT["segments"], "practical_briefing": "Nora has pickup."}}
         episode, _, _ = self._generate(context_pack=(self.PACK, ""), model_result=model, notes=notes)
         self.assertFalse(episode["generation_meta"]["context_pack"]["applied"])
 

@@ -40,7 +40,7 @@ class ContextPackTests(unittest.TestCase):
             "## Summary\nThe family chicken.\n\n## Action Items\n- [ ] Old item\n", type="voice-note"))
         write("Inbox/Voice/2026-11-09 therapy-session-3.md", note(
             "2026-11-09T18:53:00-07:00", "Therapy session 3",
-            "## Summary\nlong\n", type="therapy-session", summary="\"Flat affect after the Willow news; Haley and Bayla came up.\""))
+            "## Summary\nlong\n", type="therapy-session", summary="\"Flat affect after the job news; Nora and Ivy came up.\""))
         write("Inbox/Voice/therapy-sessions-index.md", note(
             "2026-10-05T00:00:00-07:00", "Therapy index",
             "# Index\n\n## Cross-session analysis (as of Nov 9)\n\n### Arc\nAvoidance, then action.\n\n## Appendix\nNot this.\n",
@@ -58,7 +58,7 @@ class ContextPackTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_pack_sections_windows_and_order(self):
-        pack = cp.build_pack(self.config, now=NOW, people_lines=["- Haley: the listener's wife"])
+        pack = cp.build_pack(self.config, now=NOW, people_lines=["- Nora: the listener's wife"])
         md = pack["markdown"]
         self.assertIn("Consent forms: Collect the consent forms.", md)
         self.assertNotIn("Banana", md)  # older than 14 days, and its open item is older than 30
@@ -67,7 +67,7 @@ class ContextPackTests(unittest.TestCase):
         self.assertNotIn("Done thing", md)
         self.assertIn("Avoidance, then action.", md)
         self.assertNotIn("Not this.", md)
-        self.assertIn("Flat affect after the Willow news", md)
+        self.assertIn("Flat affect after the job news", md)
         self.assertNotIn("secret", md)
         order = [md.index(h) for h in ("## Recent notes", "## Open action items", "## People and household",
                                        "## Therapy: cross-session", "## Therapy: per-session")]
@@ -84,7 +84,7 @@ class ContextPackTests(unittest.TestCase):
         cfg = cp.settings(self.config)
         notes = cp.load_vault(self.root / "vault")
         text = cp.speaker_source_text(notes, cfg)
-        self.assertIn("Haley and Bayla", text)
+        self.assertIn("Nora and Ivy", text)
         self.assertIn("Frustrated about grading", text)
         self.assertNotIn("Dana", text)
         self.assertNotIn("consent", text.lower())
@@ -95,20 +95,20 @@ class ContextPackTests(unittest.TestCase):
         def fake_post(url, payload, headers):
             calls.append(payload)
             content = json.dumps({"people": [
-                {"name": "Haley", "relationship": "wife", "note": ""},
+                {"name": "Nora", "relationship": "wife", "note": ""},
                 {"name": "Someone", "relationship": ""},
                 {"name": "Eitan's daughter", "relationship": "daughter", "note": "Was giddy at dinner"},
-                {"name": "Richard", "relationship": "therapist", "note": "Sessions focus on emotional avoidance"},
+                {"name": "Paul", "relationship": "therapist", "note": "Sessions focus on work stress"},
             ]})
             return {"choices": [{"message": {"content": content}}]}
 
         state = {}
         pack = cp.build_and_upload(self.config, state, now=NOW, post=fake_post,
                                    upload=lambda p, project, uid: uploads.append((project, uid)))
-        self.assertIn("- Haley: the listener's wife", pack["markdown"])
+        self.assertIn("- Nora: the listener's wife", pack["markdown"])
         self.assertNotIn("Someone", pack["markdown"])
         self.assertIn("- The listener's daughter (name not stated in the notes); Was giddy at dinner", pack["markdown"])
-        self.assertIn("- Richard: the listener's therapist\n", pack["markdown"] + "\n")
+        self.assertIn("- Paul: the listener's therapist\n", pack["markdown"] + "\n")
         self.assertNotIn("avoidance", pack["markdown"].split("## People and household")[1].split("##")[0])
         self.assertEqual(calls[0]["model"], "gpt-4o")
         self.assertNotIn("Dana", calls[0]["messages"][0]["content"])
@@ -118,16 +118,16 @@ class ContextPackTests(unittest.TestCase):
 
     def test_known_people_lead_and_replace_unnamed_roles(self):
         lines = cp.merge_known_people(
-            [{"name": "Haley", "relationship": "wife"}, {"name": "Bayla", "relationship": "daughter", "note": "at a Montessori school"}],
-            ["- Richard: the listener's therapist",
+            [{"name": "Nora", "relationship": "wife"}, {"name": "Ivy", "relationship": "daughter", "note": "in second grade"}],
+            ["- Paul: the listener's therapist",
              "- The listener's wife (name not stated in the notes)",
              "- The listener's daughter (name not stated in the notes); giddy at dinner",
-             "- Haley: the listener's friend"],
+             "- Nora: the listener's friend"],
         )
         self.assertEqual(lines, [
-            "- Haley: the listener's wife",
-            "- Bayla: the listener's daughter; at a Montessori school",
-            "- Richard: the listener's therapist",
+            "- Nora: the listener's wife",
+            "- Ivy: the listener's daughter; in second grade",
+            "- Paul: the listener's therapist",
         ])
 
     def test_people_failure_still_ships_the_rest(self):

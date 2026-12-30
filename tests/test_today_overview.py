@@ -17,7 +17,7 @@ TODAY = date(2026, 11, 9)
 OPEN_TASKS = [
     {"id": "a", "title": "Email Dana the grant budget", "due": "2026-11-09T00:00:00.000Z", "status": "needsAction", "updated": "2026-11-01T10:00:00.000Z"},
     {"id": "b", "title": "Renew car registration", "due": "2026-11-05T00:00:00.000Z", "status": "needsAction", "updated": "2026-10-20T10:00:00.000Z"},
-    {"id": "c", "title": "Draft Willow case study", "due": "2026-11-12T00:00:00.000Z", "status": "needsAction", "updated": "2026-11-06T10:00:00.000Z"},
+    {"id": "c", "title": "Draft Acme case study", "due": "2026-11-12T00:00:00.000Z", "status": "needsAction", "updated": "2026-11-06T10:00:00.000Z"},
     {"id": "d", "title": "Reorganise garage shelves", "status": "needsAction", "updated": "2026-11-07T10:00:00.000Z"},
     {"id": "e", "title": "Book dentist", "status": "needsAction", "updated": "2026-10-01T10:00:00.000Z"},
     {"id": "f", "title": "   ", "status": "needsAction", "updated": "2026-11-08T10:00:00.000Z"},
@@ -234,7 +234,7 @@ class TodayOverviewTests(unittest.TestCase):
         prompt = prompts[0]
         self.assertIn("[T1] Renew car registration (overdue since November 5th, 4 days late)", prompt)
         self.assertIn("[T2] Email Dana the grant budget (due today)", prompt)
-        self.assertIn('[T3] Draft Willow case study (due in 3 days; say "Thursday")', prompt)
+        self.assertIn('[T3] Draft Acme case study (due in 3 days; say "Thursday")', prompt)
         self.assertIn("Never use a bare weekday for a task due more than 6 days out", prompt)
         self.assertIn("exactly one task to drop or delegate", prompt)
         self.assertIn("Never read the task list out", prompt)
@@ -244,7 +244,7 @@ class TodayOverviewTests(unittest.TestCase):
         self.assertEqual(meta["tasks_used"], [
             {"id": "b", "title": "Renew car registration"},
             {"id": "a", "title": "Email Dana the grant budget"},
-            {"id": "c", "title": "Draft Willow case study"},
+            {"id": "c", "title": "Draft Acme case study"},
         ])
         self.assertEqual(meta["task_drop_suggested"], {"id": "d", "title": "Reorganise garage shelves"})
         self.assertEqual(meta["tasks_overview"], {"offered": 5, "applied": True, "omission_reason": ""})

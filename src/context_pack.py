@@ -335,11 +335,11 @@ PEOPLE_PROMPT = """The notes below are the listener's own: therapy notes about t
 
 List the people in the listener's household and close circle whose relationship to the listener the notes state in so many words.
 Rules:
-- Include a person only if the notes say what they are to the listener (e.g. "his wife", "my daughter", "his therapist Richard"). A name with no stated relationship is left out. Never default to "friend" or "colleague", and never infer a relationship from context.
+- Include a person only if the notes say what they are to the listener (e.g. "his wife", "my daughter", "his therapist Paul"). A name with no stated relationship is left out. Never default to "friend" or "colleague", and never infer a relationship from context.
 - If the notes mention a household member without a name (e.g. "his wife"), include them with "name": "".
 - If one person appears both by name and by role, list them once.
 - Relationships are always to the listener (e.g. "wife", "daughter", "therapist").
-- "note" is at most one short, plain, current fact (e.g. "at a Montessori school"). Never anything about therapy, mental health, feelings, or conflicts. Leave it empty when unsure.
+- "note" is at most one short, plain, current fact (e.g. "in second grade"). Never anything about therapy, mental health, feelings, or conflicts. Leave it empty when unsure.
 - Use the native or preferred form of a name when the notes give one.
 - At most 12 people.
 
