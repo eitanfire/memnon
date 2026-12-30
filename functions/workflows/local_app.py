@@ -10,6 +10,7 @@ from flask_cors import CORS
 
 from .ai import generate_professional_note, load_openai_api_key
 from .blueprint import create_workflows_blueprint
+from .idempotency import InMemoryIdempotencyStore
 from .service import (
     WorkflowService,
     _should_surface_next_step,
@@ -315,6 +316,7 @@ def create_local_app(storage_path: str | None = None, transcribe_audio=None):
             service_provider=lambda: service,
             transcribe_audio=transcribe_audio or _local_transcribe_audio,
             transcription_api_key_provider=lambda: "local-dev",
+            idempotency_store=InMemoryIdempotencyStore(),
         ),
         url_prefix="/api/workflows",
     )
