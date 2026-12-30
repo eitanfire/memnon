@@ -139,6 +139,7 @@ def load_config(path: Path) -> Dict[str, Any]:
     resolved.setdefault("audio_extensions", DEFAULT_AUDIO_EXTENSIONS)
     resolved.setdefault("poll_seconds", 30)
     resolved.setdefault("min_stable_age_seconds", 90)
+    resolved.setdefault("icloud_auto_download", True)
     resolved.setdefault("archive_subdirs_by_date", True)
     resolved.setdefault("min_transcript_words", 3)
     resolved.setdefault("min_audio_bytes", 4096)
@@ -2354,6 +2355,53 @@ def is_locally_readable(path: Path) -> bool:
         return False
 
 
+ICLOUD_DOWNLOAD_RETRY_SECONDS = 600
+BRCTL_TIMEOUT_SECONDS = 10
+
+
+def maybe_request_icloud_download(
+    config: Dict[str, Any], path: Path, requested_at: Dict[str, float]
+) -> bool:
+    """Ask iCloud to fetch a dataless file's bytes, at most once per file every 10 min.
+
+    Never blocks the poll on the download itself: `brctl download` only queues
+    it, and the next poll's readability and size-stability checks decide when
+    to process. Always targets the real file name, never the .icloud shadow.
+    A no-op when disabled or when brctl is absent (non-macOS). Returns True
+    when `requested_at` changed and state should be saved.
+    """
+    if not config.get("icloud_auto_download", True):
+        return False
+    brctl = shutil.which("brctl")
+    if brctl is None:
+        return False
+    path_key = str(path)
+    now = time.time()
+    last = requested_at.get(path_key)
+    if last is not None and now - float(last) < ICLOUD_DOWNLOAD_RETRY_SECONDS:
+        return False
+    requested_at[path_key] = now
+    try:
+        completed = subprocess.run(
+            [brctl, "download", str(path)],
+            timeout=BRCTL_TIMEOUT_SECONDS,
+            capture_output=True,
+            text=True,
+        )
+    except subprocess.TimeoutExpired:
+        print(f"[pipeline] iCloud download request for {path.name} timed out after {BRCTL_TIMEOUT_SECONDS}s; will retry")
+        return True
+    except OSError as exc:
+        print(f"[pipeline] iCloud download request for {path.name} failed: {exc}; will retry")
+        return True
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout or "").strip()[:200]
+        print(f"[pipeline] iCloud download request for {path.name} failed (exit {completed.returncode}): {detail}; will retry")
+    else:
+        print(f"[pipeline] iCloud download requested for {path.name}; waiting for bytes")
+    return True
+
+
 def move_to_archive(source_path: Path, destination: Path) -> Path:
     destination.parent.mkdir(parents=True, exist_ok=True)
     return Path(shutil.move(str(source_path), str(destination)))
@@ -2510,14 +2558,19 @@ def process_pending(config: Dict[str, Any]) -> List[ProcessResult]:
     size_snapshots = state.setdefault("size_snapshots", {})
     # content_hashes: set of SHA-256 digests of already-processed files for dedup
     seen_hashes: set = set(state.setdefault("content_hashes", []))
+    # icloud_download_requests: path -> time of the last `brctl download` request
+    download_requests = state.setdefault("icloud_download_requests", {})
 
-    # Prune stale size snapshot entries for files that no longer exist
+    # Prune stale size snapshot and download request entries for files that no longer exist
     stale_keys = [k for k in size_snapshots if not Path(k).exists()]
     for k in stale_keys:
         del size_snapshots[k]
+    stale_requests = [k for k in download_requests if not Path(k).exists()]
+    for k in stale_requests:
+        del download_requests[k]
 
     candidates = candidate_files(config)
-    needs_state_save = bool(stale_keys)
+    needs_state_save = bool(stale_keys or stale_requests)
 
     results: List[ProcessResult] = []
     for candidate in candidates:
@@ -2531,7 +2584,10 @@ def process_pending(config: Dict[str, Any]) -> List[ProcessResult]:
         # resident on disk (stubs, in-progress downloads, evicted files).
         # We do this BEFORE the size-stability check because a stub can
         # report a stable size while having no local data at all.
+        # Dataless files get a download request so they arrive on their own.
         if not is_locally_readable(candidate.path):
+            if maybe_request_icloud_download(config, candidate.path, download_requests):
+                needs_state_save = True
             continue
 
         # Size-stability check: skip if size differs from last poll snapshot
