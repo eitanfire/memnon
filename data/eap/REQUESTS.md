@@ -7,8 +7,8 @@ person, and only then added to the directory.
 
 `{"district": "...", "state": "CO"}` adds one to a Firestore document in `eap_requests` holding the
 normalized district name, the state, a count, and the first and last **dates** asked. No uid, token,
-device id, IP or user agent. `eap_request_limits/daily` holds one date and count (200 requests a day in
-all). `firestore.rules` denies every path it does not name, so clients can read and write neither.
+device id, IP or user agent. `eap_request_limits` holds one document per day with that day's total (the cap
+is 200; requests already in flight can pass it slightly). `firestore.rules` denies every path it does not name, so clients can read and write neither.
 
 ## What Google's logs keep
 

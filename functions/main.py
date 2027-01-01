@@ -4917,9 +4917,7 @@ def eap_request():
     except eap_requests.BadRequest as exc:
         return jsonify({"error": str(exc)}), 400
     try:
-        db = _get_db()
-        queued = firestore.transactional(eap_requests.record)(
-            db.transaction(max_attempts=10), db, district, state)
+        queued = eap_requests.record(_get_db(), district, state)
     except Exception as exc:  # the type only: a message could carry the district
         print(f"[eap-request] failed: {type(exc).__name__}")
         return jsonify({"error": "try again later"}), 503

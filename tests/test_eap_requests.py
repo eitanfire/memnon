@@ -6,41 +6,42 @@ from datetime import datetime, timezone
 from io import StringIO
 from unittest import mock
 
+from google.cloud.firestore_v1 import Increment
+
 from tests.test_daily_feed_slice import load_main_module
-
-
-class FakeSnapshot:
-    def __init__(self, data):
-        self.data = data
-
-    def to_dict(self):
-        return dict(self.data) if self.data is not None else None
 
 
 class FakeRef:
     def __init__(self, store, path):
         self.store, self.path = store, path
 
-    def get(self, transaction=None):
-        assert transaction is not None and not transaction.wrote, "read inside the transaction, before any write"
-        return FakeSnapshot(self.store.get(self.path))
+    def get(self):
+        data = self.store.get(self.path)
+        return mock.Mock(exists=data is not None, to_dict=lambda: data and dict(data))
 
 
-class FakeTransaction:
-    def __init__(self, store):
-        self.store, self.wrote = store, False
+class FakeBatch:
+    def __init__(self):
+        self.writes = []
 
-    def set(self, ref, data):
-        self.wrote = True
-        self.store[ref.path] = data
+    def set(self, ref, data, merge=False):
+        assert merge, "a plain set would wipe the count"
+        self.writes.append((ref, data))
+
+    def commit(self, retry=None):
+        assert retry is not None
+        for ref, data in self.writes:
+            row = ref.store.setdefault(ref.path, {})
+            for key, value in data.items():
+                row[key] = row.get(key, 0) + value.value if isinstance(value, Increment) else value
 
 
 class FakeDB:
     def __init__(self):
         self.store = {}
 
-    def transaction(self, max_attempts=5):
-        return FakeTransaction(self.store)
+    def batch(self):
+        return FakeBatch()
 
     def collection(self, name):
         return mock.Mock(document=lambda doc_id: FakeRef(self.store, f"{name}/{doc_id}"))
@@ -54,10 +55,9 @@ class EapRequestTests(unittest.TestCase):
 
     def setUp(self):
         self.db = FakeDB()
-        for patch in (mock.patch.object(self.main, "_get_db", lambda: self.db),
-                      mock.patch.object(self.main.firestore, "transactional", lambda fn: fn)):
-            patch.start()
-            self.addCleanup(patch.stop)
+        patch = mock.patch.object(self.main, "_get_db", lambda: self.db)
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def ask(self, district="Example Valley", state="CO", **kwargs):
         return self.client.post("/eap-request", json={"district": district, "state": state}, **kwargs)
@@ -82,7 +82,7 @@ class EapRequestTests(unittest.TestCase):
     def test_first_date_is_kept(self):
         record = self.main.eap_requests.record
         for day in (1, 9):
-            record(self.db.transaction(), self.db, "example", "CO", datetime(2027, 1, day, tzinfo=timezone.utc))
+            record(self.db, "example", "CO", datetime(2027, 1, day, tzinfo=timezone.utc))
         row = self.db.store["eap_requests/co-example"]
         self.assertEqual((row["first_requested"], row["last_requested"]), ("2027-01-01", "2027-01-09"))
 
@@ -95,7 +95,8 @@ class EapRequestTests(unittest.TestCase):
         self.assertEqual(out.getvalue(), "")
         self.assertEqual(set(self.db.store["eap_requests/co-example-valley"]),
                          {"district", "state", "count", "first_requested", "last_requested"})
-        self.assertEqual(set(self.db.store["eap_request_limits/daily"]), {"date", "count"})
+        today = datetime.now(timezone.utc).date().isoformat()
+        self.assertEqual(self.db.store[f"eap_request_limits/{today}"], {"count": 1})
         for private in ("secret-token", "203.0.113.9", "test-phone", "device-1"):
             self.assertNotIn(private, json.dumps(self.db.store))
 
@@ -127,16 +128,25 @@ class EapRequestTests(unittest.TestCase):
         self.assertEqual(self.client.get("/eap-request").status_code, 405)
         self.assertEqual(self.db.store, {})
 
-    def test_daily_total_cap_resets_the_next_day(self):
+    def test_daily_total_cap_counts_today_only(self):
         cap = self.main.eap_requests.MAX_REQUESTS_PER_DAY
         today = datetime.now(timezone.utc).date().isoformat()
-        self.db.store["eap_request_limits/daily"] = {"date": today, "count": cap - 1}
+        self.db.store["eap_request_limits/2020-01-01"] = {"count": cap}  # another day's total
+        self.db.store[f"eap_request_limits/{today}"] = {"count": cap - 1}
         self.assertEqual(self.ask("First").status_code, 202)
         self.assertEqual(self.ask("Second").status_code, 429)
         self.assertEqual(list(self.rows()), ["eap_requests/co-first"])
-        self.db.store["eap_request_limits/daily"] = {"date": "2020-01-01", "count": cap}
-        self.assertEqual(self.ask("Second").status_code, 202)
-        self.assertEqual(self.db.store["eap_request_limits/daily"], {"date": today, "count": 1})
+
+    def test_a_busy_database_is_retried_but_a_real_error_is_not(self):
+        from google.api_core.exceptions import Aborted, PermissionDenied
+        busy = mock.Mock(side_effect=[Aborted("busy"), Aborted("busy"), "written"])
+        refused = mock.Mock(side_effect=PermissionDenied("no"))
+        with mock.patch("time.sleep") as sleep:
+            self.assertEqual(self.main.eap_requests.RETRY(busy)(), "written")
+            self.assertEqual(sleep.call_count, 2)
+            with self.assertRaises(PermissionDenied):
+                self.main.eap_requests.RETRY(refused)()
+        self.assertEqual(refused.call_count, 1)
 
     def test_a_storage_failure_does_not_log_the_district(self):
         def broken():

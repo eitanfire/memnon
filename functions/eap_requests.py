@@ -17,14 +17,22 @@ import re
 import unicodedata
 from datetime import datetime, timezone
 
+from google.api_core.exceptions import Aborted, ResourceExhausted, ServiceUnavailable
+from google.api_core.retry import Retry, if_exception_type
+from google.cloud.firestore_v1 import Increment
+
 from eap_directory import STATES
 
 COLLECTION = "eap_requests"
-LIMITS_COLLECTION = "eap_request_limits"  # one doc, "daily": {date, count}
+LIMITS_COLLECTION = "eap_request_limits"  # one doc per day, named by date: {count}
 
 MAX_DISTRICT_CHARS = 100
 MAX_BODY_BYTES = 1024
 MAX_REQUESTS_PER_DAY = 200
+
+# Busy or briefly unavailable: wait a random, growing time and try again, up to 10 seconds.
+RETRY = Retry(predicate=if_exception_type(Aborted, ResourceExhausted, ServiceUnavailable),
+              initial=0.1, maximum=2.0, multiplier=2.0, timeout=10.0)
 
 # What district names are made of. No @ : < > etc., so no emails, URLs or markup.
 _PUNCTUATION = set(" .,'&()/#-")
@@ -69,23 +77,23 @@ def parse(body: bytes) -> tuple[str, str]:
     return normalize_district(data["district"]), state.strip().upper()
 
 
-def record(transaction, db, district: str, state: str, now: datetime | None = None) -> bool:
-    """Count one request. False when today's total is used up. Run in a transaction."""
+def record(db, district: str, state: str, now: datetime | None = None) -> bool:
+    """Count one request. False when today's total is used up.
+
+    Atomic increments, not a transaction: every request touches the day's total,
+    and transactions on one document block each other and fail. The price is that
+    requests already in flight can take the day a few past the cap.
+    """
     today = (now or datetime.now(timezone.utc)).date().isoformat()
-    limit_ref = db.collection(LIMITS_COLLECTION).document("daily")
-    ref = db.collection(COLLECTION).document(f"{state.lower()}-{slug(district)}")
-    # Firestore transactions need every read before the first write.
-    limit = limit_ref.get(transaction=transaction).to_dict() or {}
-    existing = ref.get(transaction=transaction).to_dict() or {}
-    used = limit.get("count", 0) if limit.get("date") == today else 0
-    if used >= MAX_REQUESTS_PER_DAY:
+    day_ref = db.collection(LIMITS_COLLECTION).document(today)
+    if (day_ref.get().to_dict() or {}).get("count", 0) >= MAX_REQUESTS_PER_DAY:
         return False
-    transaction.set(limit_ref, {"date": today, "count": used + 1})
-    transaction.set(ref, {
-        "district": existing.get("district", district),
-        "state": state,
-        "count": existing.get("count", 0) + 1,
-        "first_requested": existing.get("first_requested", today),
-        "last_requested": today,
-    })
+    ref = db.collection(COLLECTION).document(f"{state.lower()}-{slug(district)}")
+    row = {"count": Increment(1), "last_requested": today}
+    if not ref.get().exists:  # two first requests at once write the same values
+        row |= {"district": district, "state": state, "first_requested": today}
+    batch = db.batch()
+    batch.set(day_ref, {"count": Increment(1)}, merge=True)
+    batch.set(ref, row, merge=True)
+    batch.commit(retry=RETRY)
     return True

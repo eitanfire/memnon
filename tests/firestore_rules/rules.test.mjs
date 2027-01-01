@@ -23,7 +23,7 @@ before(async () => {
     await setDoc(doc(db, "users", "owner"), { google_drive_token: "synthetic-secret" });
     await setDoc(doc(db, "users", "owner", "notes", "note1"), { text: "synthetic note" });
     await setDoc(doc(db, "eap_requests", "co-example"), { district: "example", state: "CO", count: 1 });
-    await setDoc(doc(db, "eap_request_limits", "daily"), { date: "2027-01-01", count: 1 });
+    await setDoc(doc(db, "eap_request_limits", "2027-01-01"), { count: 1 });
   });
 });
 
@@ -51,7 +51,7 @@ test("owner-only notes access survives the root denial", async () => {
 
 test("the EAP request queue is closed to every browser principal", async () => {
   for (const db of [owner, other, guest]) {
-    for (const [name, id] of [["eap_requests", "co-example"], ["eap_request_limits", "daily"]]) {
+    for (const [name, id] of [["eap_requests", "co-example"], ["eap_request_limits", "2027-01-01"]]) {
       await assertFails(getDoc(doc(db, name, id)));
       await assertFails(getDocs(collection(db, name)));
       await assertFails(setDoc(doc(db, name, id), { count: 0 }));
