@@ -19,6 +19,14 @@ from pathlib import Path
 DATA = Path(__file__).parent / "eap" / "colorado-districts.json"
 SITE = "https://memnon.app"
 CRISIS_LINE = "In crisis? Call or text 988 (Suicide & Crisis Lifeline, 24/7)."
+# Terms from headspace.com/educators, headspace.com/social-impact and Headspace's help center.
+ALSO_FREE = {
+    "name": "Headspace for Educators",
+    "who": "Free for US K-12 teachers, staff and administrators",
+    "sign_up": "https://www.headspace.com/educators",
+    "note": "If you already pay for Headspace, cancel and let that subscription expire before you enroll.",
+    "checked": "2027-01-01",
+}
 
 # Reference entries are not districts: no page of their own, a note on the index.
 REFERENCE_SLUGS = {"colorado-state-c-seap"}
@@ -158,7 +166,7 @@ def match(query: str, entries: list[dict]) -> list[dict]:
 
 
 def answer_fields(entry: dict) -> dict:
-    """The fields the district's web page shows, plus its URL and 988."""
+    """The fields the district's web page shows, plus its URL, 988 and Headspace for Educators."""
     fields = {
         "district_name": entry["district_name"],
         "city": entry.get("city") or "",
@@ -168,6 +176,7 @@ def answer_fields(entry: dict) -> dict:
         "official_source_urls": list(entry["official_source_urls"]),
         "page_url": page_url(entry),
         "crisis": CRISIS_LINE,
+        "also_free": ALSO_FREE,
     }
     if not confirmed(entry):
         return fields
@@ -211,6 +220,7 @@ def find_eap(district: str, entries: list[dict] | None = None) -> dict:
             "message": f"{district.strip() or 'That district'} is not in the directory yet. Ask your HR or benefits office.",
             "directory_url": f"{SITE}/eap",
             "crisis": CRISIS_LINE,
+            "also_free": ALSO_FREE,
         }
         if _tokens(district) & _STATE_WORDS:
             result["c_seap_note"] = c_seap_note(entries)
@@ -222,4 +232,5 @@ def find_eap(district: str, entries: list[dict] | None = None) -> dict:
         "message": "More than one district matches; pick one.",
         "matches": [answer_fields(e) for e in matches],
         "crisis": CRISIS_LINE,
+        "also_free": ALSO_FREE,
     }

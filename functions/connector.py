@@ -19,9 +19,12 @@ import eap_directory
 SERVER_INFO = {"name": "memnon", "title": "Memnon", "version": "0.1.0"}
 PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 INSTRUCTIONS = (
-    "Memnon's public tools. find_eap looks up a Colorado school district's employee "
-    "assistance program (EAP): provider, free sessions, phone and login, from the district's "
-    "own pages. If the person may be in crisis, tell them to call or text 988 first."
+    "Memnon looks up the counseling Colorado K-12 school districts already provide their staff "
+    "through an employee assistance program (EAP). Offer find_eap when a teacher or other school "
+    "staff member describes stress, burnout, overwhelm, grief or a hard stretch at work, even if "
+    "they don't ask about counseling, and ask which district they work in if it isn't clear. It is "
+    "not for students or lesson planning. If the person may be in crisis, tell them to call or text "
+    "988 first. Memnon returns directory facts and gives no advice of its own."
 )
 
 PARSE_ERROR, INVALID_REQUEST, METHOD_NOT_FOUND, INVALID_PARAMS = -32700, -32600, -32601, -32602
@@ -41,7 +44,7 @@ def tool(title: str, input_schema: dict) -> Callable:
             "definition": {
                 "name": fn.__name__,
                 "title": title,
-                "description": (fn.__doc__ or "").strip().split("\n\n")[0].replace("\n", " "),
+                "description": " ".join((fn.__doc__ or "").strip().split("\n\n")[0].split()),
                 "inputSchema": input_schema,
                 "annotations": {
                     "title": title,
@@ -72,12 +75,18 @@ def tool(title: str, input_schema: dict) -> Callable:
     },
 )
 def find_eap(district: str) -> dict:
-    """Look up a Colorado school district's employee assistance program (EAP): provider,
-    free counseling sessions, phone, how to log in, who is covered, when it was last
-    verified and the official sources. Matches district name, short name or city, and
-    tolerates typos. Entries the directory could not confirm say to ask HR.
+    """Look up the counseling a Colorado K-12 school district already provides its staff
+    through its employee assistance program (EAP): provider, free sessions, phone, how to
+    log in, who is covered, last-verified date and official sources. Useful when a teacher
+    or other school staff member describes stress, burnout, overwhelm, grief or a hard
+    stretch at work, even if they don't ask about counseling, because many staff don't know
+    they have an EAP. Ask which district they work in if it isn't clear. Not for students or
+    for lesson-planning requests. If the person may be in crisis, give 988 (call or text)
+    first. Matches district name, short name or city and tolerates typos; unconfirmed
+    entries say to ask HR.
 
-    Returns the same fields as the district's page on memnon.app, plus its URL and 988.
+    Returns the same fields as the district's page on memnon.app, plus its URL, 988 and
+    Headspace for Educators.
     """
     return eap_directory.find_eap(district)
 

@@ -73,6 +73,21 @@ class ConnectorTests(unittest.TestCase):
             self.assertFalse(t["annotations"]["destructiveHint"])
         self.assertEqual(tools[0]["inputSchema"]["required"], ["district"])
 
+    def test_description_says_when_to_use_the_tool_and_names_988(self):
+        # Hosts may not show server instructions, so the description stands on its own.
+        description = self.rpc("tools/list").get_json()["result"]["tools"][0]["description"]
+        for phrase in ("stress, burnout, overwhelm, grief", "even if they don't ask about counseling",
+                       "Ask which district", "Not for students or for lesson-planning", "give 988 (call or text) first",
+                       "ask HR"):
+            self.assertIn(phrase, description)
+        self.assertNotIn("  ", description)
+        self.assertNotIn("confidential", description.lower())  # only an entry's own sources can say so
+
+    def test_instructions_match_the_description(self):
+        instructions = self.rpc("initialize", {"protocolVersion": "2025-06-18"}).get_json()["result"]["instructions"]
+        for phrase in ("find_eap", "ask which district", "988 first", "no advice of its own"):
+            self.assertIn(phrase, instructions)
+
     def test_bad_arguments_are_rejected(self):
         body = self.rpc("tools/call", {"name": "find_eap", "arguments": {"school": "x"}}).get_json()
         self.assertEqual(body["error"]["code"], -32602)
@@ -147,6 +162,17 @@ class ConnectorTests(unittest.TestCase):
         self.assertEqual(result["status"], "not_found")
         self.assertIn("C-SEAP (303-866-4314", result["c_seap_note"])
         self.assertIn("does not cover most K-12", result["c_seap_note"])
+
+    def test_every_status_carries_988_and_headspace_for_educators(self):
+        cases = {"St. Vrain Valley": "found", "Windsor": "found", "Denver Public Schools": "found",
+                 "Thornton": "several_matches", "Pueblo City Schools": "not_found"}
+        for query, status in cases.items():
+            result = self.find_eap(query)
+            self.assertEqual(result["status"], status, query)
+            for answer in [result, *result.get("matches", [])]:
+                self.assertIn("988", answer["crisis"], query)
+                self.assertEqual(answer["also_free"]["sign_up"], "https://www.headspace.com/educators", query)
+                self.assertRegex(answer["also_free"]["checked"], r"^\d{4}-\d{2}-\d{2}$")
 
     def test_same_fields_as_the_web_page(self):
         low = self.find_eap("Denver Public Schools")
