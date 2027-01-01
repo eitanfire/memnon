@@ -22,7 +22,7 @@ CRISIS_LINE = "In crisis? Call or text 988 (Suicide & Crisis Lifeline, 24/7)."
 # Terms from headspace.com/educators, headspace.com/social-impact and Headspace's help center.
 ALSO_FREE = {
     "name": "Headspace for Educators",
-    "who": "Free for US K-12 teachers, staff and administrators",
+    "who": "Free for K-12 educators and school staff across the U.S.",
     "sign_up": "https://www.headspace.com/educators",
     "note": "If you already pay for Headspace, cancel and let that subscription expire before you enroll.",
     "checked": "2027-01-01",
