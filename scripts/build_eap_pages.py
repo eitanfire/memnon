@@ -44,6 +44,7 @@ from eap_directory import (  # noqa: E402
     has_page,
     load,
     login,
+    region,
     _sentence,
 )
 from eap_directory import DATA as FUNCTIONS_DATA  # noqa: E402
@@ -152,7 +153,7 @@ GUIDE_SECTION = """    <section class="card">
     </section>"""
 
 
-def render_district(entry: dict) -> str:
+def render_district(entry: dict, covered: str) -> str:
     e = html.escape
     name = entry["district_name"]
     f = facts(entry)
@@ -178,7 +179,7 @@ def render_district(entry: dict) -> str:
     parts.append(_sources_block(entry))
     parts.append(GUIDE_SECTION)
     parts.append(f'    <p class="quiet">{CONNECT_LINE}</p>')
-    parts.append('    <p class="muted"><a href="/eap">All Colorado districts</a></p>')
+    parts.append(f'    <p class="muted"><a href="/eap">All {covered} districts</a></p>')
 
     description = (f"{name} employee assistance program: provider, free sessions, phone and login."
                    if confirmed(entry) else f"Does {name} have an employee assistance program?")
@@ -205,17 +206,18 @@ def render_index(entries: list[dict]) -> str:
         f'<a href="{e(x["official_source_urls"][0])}" rel="noopener">{e(source_label(x["official_source_urls"][0]))}</a></p>'
         for x in reference
     )
+    covered = region(entries)
     latest = max(x["last_verified"] for x in entries)
-    body = f"""    <h1>Colorado school district employee assistance programs</h1>
-    <p class="answer">Most Colorado school districts give staff a few free, confidential counseling sessions through an employee assistance program (EAP). Find your district for the provider, the number of sessions, the phone number and how to log in.</p>
+    body = f"""    <h1>{covered} school district employee assistance programs</h1>
+    <p class="answer">Most {covered} school districts give staff a few free, confidential counseling sessions through an employee assistance program (EAP). Find your district for the provider, the number of sessions, the phone number and how to log in.</p>
     <ul class="eap-list">
 {chr(10).join(items)}
     </ul>{reference_html}
-    <p class="muted">Every entry comes from the district's own pages or benefits guide. Last verified {nice_date(latest)}.</p>
+    <p class="muted">Every entry comes from the district's own pages or benefits guide. States covered so far: {covered}. Last verified {nice_date(latest)}.</p>
 {GUIDE_SECTION}
     <p class="quiet">{CONNECT_LINE}</p>"""
-    return _page("Colorado school district EAPs: employee assistance programs",
-                 "Employee assistance programs for Colorado school district staff: provider, free sessions, phone and login for each district.",
+    return _page(f"{covered} school district EAPs: employee assistance programs",
+                 f"Employee assistance programs for {covered} school district staff: provider, free sessions, phone and login for each district.",
                  "/eap", body)
 
 
@@ -240,7 +242,7 @@ def build(data_path: Path = DATA, public_dir: Path = PUBLIC) -> list[Path]:
     for entry in entries:
         if has_page(entry):
             path = out / f"{entry['slug']}.html"
-            path.write_text(render_district(entry))
+            path.write_text(render_district(entry, region(entries)))
             written.append(path)
     (out / "index.html").write_text(render_index(entries))
     (public_dir / "sitemap.xml").write_text(render_sitemap(entries))

@@ -119,6 +119,20 @@ class EapPagesTests(unittest.TestCase):
             with self.assertRaises(build_eap_pages.DataError):
                 build_eap_pages.load(path)
 
+    def test_load_requires_a_state(self):
+        broken = [dict(e) for e in self.entries]
+        del broken[0]["state"]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "districts.json"
+            path.write_text(json.dumps(broken))
+            with self.assertRaises(build_eap_pages.DataError):
+                build_eap_pages.load(path)
+
+    def test_index_says_which_states_are_covered(self):
+        self.assertIn("States covered so far: Colorado.", build_eap_pages.render_index(self.entries))
+        both = build_eap_pages.render_index([*self.entries, {**self.entries[0], "slug": "x", "state": "TX"}])
+        self.assertIn("<h1>Colorado and Texas school district", both)
+
     def test_district_page_order(self):
         page = self.page("st-vrain-valley").split("<main", 1)[1]
         marks = [

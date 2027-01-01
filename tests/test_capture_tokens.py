@@ -281,7 +281,8 @@ class CaptureTokenTests(unittest.TestCase):
         self.assertEqual(differing, [("POST", "/workflows/captures", 401, 400)])
         # Every route that needs a signed-in user answers the token with 401.
         # The rest are public (OAuth, private feed URLs keyed by their own token,
-        # and the connector's MCP endpoint, whose Phase 1 tools are public).
+        # the connector's MCP endpoint, whose Phase 1 tools are public, and the
+        # EAP district request, which takes no identity at all).
         not_401 = sorted({(r[0], r[1]) for r in results if r[3] != 401})
         self.assertEqual(not_401, [
             ("DELETE", "/mcp"),
@@ -292,6 +293,7 @@ class CaptureTokenTests(unittest.TestCase):
             ("GET", "/feed/<token>/library.xml"),
             ("GET", "/feed/<token>/library/<episode_id>.mp3"),
             ("GET", "/mcp"),
+            ("POST", "/eap-request"),
             ("POST", "/mcp"),
             ("POST", "/workflows/captures"),
         ])
