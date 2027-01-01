@@ -56,6 +56,7 @@ import ai_chat
 from audio_generation import synthesize_daily_brief_bytes, synthesize_reflection_bytes, synthesize_reflection_mp3
 from hf_inference import EMBEDDING_MODEL, EMBEDDING_PROVIDER, embed_text, embed_text_details, embedding_runtime_status
 import connector
+import eap_requests
 from lanes import daily_feed_passages, extract_themes, professional_prompt, reflect_prompt, teaching_practical_prompt
 from weather_context import clear_weather_cache_fields, load_weather_context, with_commute_nudge
 from capture_tokens import (
@@ -4900,6 +4901,29 @@ def mcp_endpoint():
     if status == 405:
         response.headers["Allow"] = "POST"
     return response
+
+
+@flask_app.route("/eap-request", methods=["POST"])
+def eap_request():
+    """Queue a district for the EAP directory. Public; reads no token and keeps
+    nothing about the caller. The reply is the same whether or not the district
+    was already queued."""
+    if not request.is_json:
+        return jsonify({"error": "send JSON"}), 415
+    if (request.content_length or 0) > eap_requests.MAX_BODY_BYTES:
+        return jsonify({"error": "request too large"}), 413  # without reading the body
+    try:
+        district, state = eap_requests.parse(request.get_data())
+    except eap_requests.BadRequest as exc:
+        return jsonify({"error": str(exc)}), 400
+    try:
+        queued = eap_requests.record(_get_db(), district, state)
+    except Exception as exc:  # the type only: a message could carry the district
+        print(f"[eap-request] failed: {type(exc).__name__}")
+        return jsonify({"error": "try again later"}), 503
+    if not queued:
+        return jsonify({"error": "daily limit reached, try again tomorrow"}), 429
+    return jsonify({"status": "queued"}), 202
 
 
 # ── Cloud Functions ────────────────────────────────────────────────────────────

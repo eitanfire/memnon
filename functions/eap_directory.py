@@ -31,6 +31,21 @@ LOGIN_IN_GUIDE = "Login details are in your district's benefits guide"
 SECRET = re.compile(r"\b(user\s*name|password)\b", re.IGNORECASE)
 
 
+STATES = {
+    "AL": "Alabama", "AK": "Alaska", "AZ": "Arizona", "AR": "Arkansas", "CA": "California",
+    "CO": "Colorado", "CT": "Connecticut", "DE": "Delaware", "DC": "District of Columbia",
+    "FL": "Florida", "GA": "Georgia", "HI": "Hawaii", "ID": "Idaho", "IL": "Illinois",
+    "IN": "Indiana", "IA": "Iowa", "KS": "Kansas", "KY": "Kentucky", "LA": "Louisiana",
+    "ME": "Maine", "MD": "Maryland", "MA": "Massachusetts", "MI": "Michigan", "MN": "Minnesota",
+    "MS": "Mississippi", "MO": "Missouri", "MT": "Montana", "NE": "Nebraska", "NV": "Nevada",
+    "NH": "New Hampshire", "NJ": "New Jersey", "NM": "New Mexico", "NY": "New York",
+    "NC": "North Carolina", "ND": "North Dakota", "OH": "Ohio", "OK": "Oklahoma", "OR": "Oregon",
+    "PA": "Pennsylvania", "RI": "Rhode Island", "SC": "South Carolina", "SD": "South Dakota",
+    "TN": "Tennessee", "TX": "Texas", "UT": "Utah", "VT": "Vermont", "VA": "Virginia",
+    "WA": "Washington", "WV": "West Virginia", "WI": "Wisconsin", "WY": "Wyoming",
+}
+
+
 class DataError(ValueError):
     pass
 
@@ -43,6 +58,8 @@ def load(path: Path = DATA) -> list[dict]:
             raise DataError(f"{name}: official_source_urls is required")
         if not entry.get("slug") or not entry.get("last_verified"):
             raise DataError(f"{name}: slug and last_verified are required")
+        if entry.get("state") not in STATES:
+            raise DataError(f"{name}: state must be a two-letter U.S. state code")
         if SECRET.search(entry.get("web_access") or ""):
             raise DataError(f"{name}: web_access holds a username or password; set login_in_guide instead")
     return entries
@@ -104,6 +121,17 @@ def page_url(entry: dict) -> str:
     return f"{SITE}/eap/{entry['slug']}" if has_page(entry) else f"{SITE}/eap"
 
 
+def states_covered(entries: list[dict]) -> list[str]:
+    """Names of the states with at least one district in the directory."""
+    return sorted({STATES[e["state"]] for e in entries if e["slug"] not in REFERENCE_SLUGS})
+
+
+def region(entries: list[dict]) -> str:
+    """'Colorado', or 'Colorado, Texas and Utah'."""
+    names = states_covered(entries)
+    return " and ".join(filter(None, [", ".join(names[:-1]), names[-1]]))
+
+
 # ── find_eap ─────────────────────────────────────────────────────────────────
 
 _STOPWORDS = {"school", "schools", "district", "public", "county", "the", "of", "and", "sd"}
@@ -162,6 +190,7 @@ def answer_fields(entry: dict) -> dict:
     fields = {
         "district_name": entry["district_name"],
         "city": entry.get("city") or "",
+        "state": entry["state"],
         "answer": facts(entry)["answer"],
         "confidence": entry.get("confidence"),
         "last_verified": entry["last_verified"],
@@ -208,7 +237,9 @@ def find_eap(district: str, entries: list[dict] | None = None) -> dict:
     if not matches:
         result = {
             "status": "not_found",
-            "message": f"{district.strip() or 'That district'} is not in the directory yet. Ask your HR or benefits office.",
+            "message": f"{district.strip() or 'That district'} is not in the directory yet. "
+                       f"It covers some districts in {region(entries)}. Ask your HR or benefits office.",
+            "states_covered": states_covered(entries),
             "directory_url": f"{SITE}/eap",
             "crisis": CRISIS_LINE,
         }

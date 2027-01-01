@@ -124,6 +124,7 @@ class ConnectorTests(unittest.TestCase):
         self.assertTrue(result["official_source_urls"])
         self.assertEqual(result["last_verified"], "2026-11-27")
         self.assertIn("per episode", result["session_basis_conflict"])
+        self.assertEqual(result["state"], "CO")
 
     def test_fuzzy_match_on_district_name_and_city(self):
         for query in ("st vrain", "SVVSD", "Longmont", "Saint Vrain Valley"):
@@ -139,6 +140,8 @@ class ConnectorTests(unittest.TestCase):
         result = self.find_eap("Pueblo City Schools")
         self.assertEqual(result["status"], "not_found")
         self.assertIn("not in the directory yet", result["message"])
+        self.assertIn("some districts in Colorado", result["message"])
+        self.assertEqual(result["states_covered"], ["Colorado"])
         self.assertIn("988", result["crisis"])
         self.assertNotIn("c_seap_note", result)
 
